@@ -1,0 +1,424 @@
+<!doctype html>
+<html class="no-js" lang="en" dir="ltr">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="x-ua-compatible" content="ie=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Apache DataFusion Ballista 56.0.0 Released - Apache DataFusion Blog</title>
+<link href="/blog/favicon.ico" rel="icon" type="image/x-icon">
+<link href="/blog/favicon.ico" rel="shortcut icon" type="image/x-icon">
+<link href="/blog/css/bootstrap.min.css" rel="stylesheet">
+<link href="/blog/css/fontawesome.all.min.css" rel="stylesheet">
+<link href="/blog/css/headerlink.css" rel="stylesheet">
+<link href="/blog/highlight/default.min.css" rel="stylesheet">
+<link href="/blog/css/app.css" rel="stylesheet">
+<link href="/blog/css/dark-mode.css" rel="stylesheet">
+<script src="/blog/js/dark-mode.js"></script>
+<script src="/blog/highlight/highlight.js"></script>
+<script>hljs.highlightAll();</script>  </head>
+  <body class="d-flex flex-column h-100">
+  <main class="flex-shrink-0">
+<!-- nav bar -->
+<nav class="navbar navbar-expand-lg navbar-dark bg-dark sticky-top" aria-label="Fifth navbar example">
+    <div class="container-fluid navbar-content">
+        <a class="navbar-brand" href="/blog/"><img src="/blog/images/logo_original4x.png" style="height: 32px;"/> Apache DataFusion Blog</a>
+        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarADP" aria-controls="navbarADP" aria-expanded="false" aria-label="Toggle navigation">
+            <span class="navbar-toggler-icon"></span>
+        </button>
+
+        <div class="collapse navbar-collapse" id="navbarADP">
+            <ul class="navbar-nav me-auto mb-2 mb-lg-0">
+                <li class="nav-item">
+                    <a class="nav-link" href="/blog/about.html">About</a>
+                </li>
+                <li class="nav-item">
+                    <a class="nav-link" href="/blog/feed.xml">RSS</a>
+                </li>
+            </ul>
+            <button id="dark-mode-toggle" type="button" class="dark-mode-toggle" aria-label="Toggle dark mode" aria-pressed="false" title="Toggle dark mode">
+                <span class="sun-icon" aria-hidden="true">☀</span>
+                <span class="moon-icon" aria-hidden="true">☾</span>
+            </button>
+        </div>
+    </div>
+</nav>    
+<!-- article contents -->
+<div id="contents">
+  <div class="bg-white p-4 p-md-5 rounded">
+    <div class="row justify-content-center">
+      <div class="col-12 col-md-8 main-content">
+        <h1>
+          Apache DataFusion Ballista 56.0.0 Released
+        </h1>
+        <p><i>Posted on: Sun 29 November 2026 by pmc</i></p>
+
+        <aside class="toc-container d-md-none mb-2">
+          <div class="toc"><span class="toctitle">Contents</span><ul>
+<li><a href="#performance">Performance</a><ul>
+<li><a href="#where-the-time-went">Where the time went</a></li>
+<li><a href="#pipelined-execution-experimental">Pipelined execution (experimental)</a></li>
+</ul>
+</li>
+<li><a href="#memory-usage">Memory usage</a></li>
+<li><a href="#adaptive-query-execution">Adaptive query execution</a><ul>
+<li><a href="#better-statistics-safer-broadcasts">Better statistics, safer broadcasts</a></li>
+<li><a href="#doing-less-work">Doing less work</a></li>
+<li><a href="#runtime-filters-opt-in">Runtime filters (opt-in)</a></li>
+<li><a href="#correctness">Correctness</a></li>
+</ul>
+</li>
+<li><a href="#caching-dataframes">Caching DataFrames</a></li>
+<li><a href="#robustness-and-operations">Robustness and operations</a><ul>
+<li><a href="#shutting-down-cleanly">Shutting down cleanly</a></li>
+<li><a href="#a-standalone-result-service">A standalone result service</a></li>
+<li><a href="#errors-instead-of-wrong-answers">Errors instead of wrong answers</a></li>
+</ul>
+</li>
+<li><a href="#python">Python</a></li>
+<li><a href="#apache-iceberg-experimental">Apache Iceberg (experimental)</a></li>
+<li><a href="#other-changes">Other changes</a></li>
+<li><a href="#upgrading">Upgrading</a></li>
+<li><a href="#thank-you">Thank You</a></li>
+</ul>
+</div>
+        </aside>
+
+        <!--
+{% comment %}
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements.  See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to you under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License.  You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+{% endcomment %}
+-->
+
+<p>We are pleased to announce version <a href="https://github.com/apache/datafusion-ballista/blob/56.0.0/docs/source/changelog/56.0.0.md">56.0.0</a> of <a href="https://datafusion.apache.org/ballista/">Apache DataFusion Ballista</a>. Ballista is a distributed query
+execution engine that enhances <a href="https://datafusion.apache.org">Apache DataFusion</a> by enabling parallel execution of workloads across multiple
+nodes.</p>
+<p>This release contains 259 commits from 27 contributors and is built on DataFusion 56.0.0. It builds on <a href="/blog/2026/10/03/datafusion-ballista-55.0.0/">55.0.0</a>,
+which made adaptive query execution (AQE) the default, and this cycle went into three things: making Ballista
+faster, making AQE's decisions better, and making the scheduler and executors behave correctly when things go
+wrong.</p>
+<p>The highlights:</p>
+<ul>
+<li><strong>Faster</strong>: Ballista now runs our 1 TB benchmark derived from TPC-H 2.2x faster than Apache Spark by default,
+  up from 1.79x in 55.0.0, and 3.4x faster with a new, experimental pipelined execution mode.</li>
+<li><strong>Less memory</strong>: on the most memory-intensive query in that benchmark, Ballista finished in less executor
+  memory than Spark or Spark with Apache DataFusion Comet, and ran just as fast in 8 GiB as in 64 GiB.</li>
+<li><strong>Better adaptive plans</strong>: AQE now sees distinct counts from shuffles, measures a join's output before
+  broadcasting it, runs a repeated subquery once, and plans submitted physical plans too.</li>
+<li><strong>DataFrame caching</strong>: <code>DataFrame::cache()</code> keeps a DataFrame's output on the cluster for later queries, and
+  rebuilds it when an executor holding it is lost.</li>
+<li><strong>More robust</strong>: graceful shutdown, a standalone result service, and a set of fixes that turn silent wrong
+  results and hung jobs into correct results or clear errors.</li>
+<li><strong>Apache Iceberg (experimental)</strong>: a new integration scans Iceberg tables.</li>
+</ul>
+<h2 id="performance">Performance<a class="headerlink" href="#performance" title="Permanent link">¶</a></h2>
+<p>We benchmarked Ballista against <a href="https://spark.apache.org/">Apache Spark</a> 4.1.3, and against Spark 4.1.3 with <a href="https://datafusion.apache.org/comet/">Apache DataFusion Comet</a>
+1.1.0, on TPC-H at scale factor 1000, with the data stored as Parquet on S3. All three ran on the same Kubernetes
+cluster with 32 executors, each with 8 vCPU and 64 GiB of memory, and each query time is the mean of two runs
+including the cold first run. The Ballista results were measured on <code>main</code> during the release cycle, at commit
+[<code>d9872080</code>].</p>
+<p><img alt="Bar chart of total time for the 22 queries: Apache Spark 4.1.3 takes 898 seconds, Ballista staged (default) 405 seconds, 2.2x faster, and Ballista pipelined (experimental) 261 seconds, 3.4x faster." class="img-fluid" src="/blog/images/datafusion-ballista-56.0.0/tpch_sf1000_total.svg" width="100%"/></p>
+<p>Ballista ran the 22 queries in 405.0 seconds, down from the 502.4 seconds we reported for 55.0.0 on the same
+cluster. That is 2.2x faster than Spark's 898.2 seconds, and Ballista was faster on 20 of the 22 queries, with
+the largest gaps on Q1 (4.9x), Q18 (3.8x) and Q17 (3.7x).</p>
+<p>In the 55.0.0 announcement Comet was 1.10x faster than Ballista overall. Ballista is now 1.12x faster than
+Comet's 455.1 seconds, though Comet still wins 13 of the 22 queries, and by more than 2x on Q14 and Q20. With the
+experimental pipelined mode described below, Ballista ran the suite in 260.9 seconds: 3.4x faster than Spark and
+1.7x faster than Comet, and faster than Spark on every query.</p>
+<p>These are not tuned comparisons. Spark and Comet ran 16 tasks on each executor's 8 vCPU, while Ballista ran 8,
+and Comet had an extra 32 GiB of off-heap memory per executor. The Spark and Comet results come from an earlier
+run with separate scripts and their own phrasing of the queries, so they are not an exact like-for-like
+comparison. The <a href="https://datafusion.apache.org/ballista/contributors-guide/benchmarking/index.html">benchmarking guide</a> has the full configuration, the per-query results, and columns for
+<a href="https://github.com/datafusion-contrib/datafusion-distributed">DataFusion Distributed</a> and Trino, and the <a href="https://datafusion.apache.org/ballista/about/datafusion-distributed-comparison.html">DataFusion Distributed comparison</a> is now generated from the same
+published results. The scripts that ran the Ballista columns are now in the repository, in
+[<code>benchmarks/cluster</code>], and can run all five engines on your own Kubernetes cluster.</p>
+<h3 id="where-the-time-went">Where the time went<a class="headerlink" href="#where-the-time-went" title="Permanent link">¶</a></h3>
+<p>Most of the gain comes from moving and reading less data:</p>
+<ul>
+<li><strong>zstd shuffle compression by default.</strong> Shuffles are usually bound by the bytes they move. For the
+  <code>lineitem</code> columns that Q5 shuffles, zstd at level 1 stores about 8.2 bytes per row where LZ4 stored about 16,
+  for a little more CPU. <code>ballista.shuffle.compression.codec</code> still accepts <code>lz4</code> and <code>none</code>.</li>
+<li><strong>One broadcast read per executor.</strong> Every task of a broadcast hash join used to fetch and decode the build
+  side on its own. In TPC-H SF100 Q2, a 16-task stage made 16,384 fetch requests and decoded the same table 16
+  times. The first task on an executor now fetches it, and the other tasks share it.</li>
+<li><strong>Semi-join reduction.</strong> DataFusion applies a selective filter on a small dimension table, such as a single
+  <code>nation</code>, only at the join that names it. In Q7 that meant joining and shuffling 182 million <code>lineitem</code> rows
+  before the filter dropped 92% of them. A new rule also semi-joins the filtered dimension below the joins in
+  between, so the rows it would drop are removed before the shuffle.</li>
+<li><strong>Balanced scans.</strong> DataFusion splits a scan's files into groups before any filter is applied, so when the data
+  is clustered by the filtered column, as with date-partitioned directories, the files that survive pruning end
+  up in a few groups and a few tasks do all the reading. The scheduler now prunes files from their statistics and
+  spreads the remaining files evenly across tasks.</li>
+<li><strong>Smaller requests.</strong> Partition locations list each executor once instead of copying its metadata into every
+  location, scheduler connections no longer wait on Nagle's algorithm, remote shuffle fetches stream instead of
+  buffering whole blocks, and object stores built for S3 are cached.</li>
+</ul>
+<h3 id="pipelined-execution-experimental">Pipelined execution (experimental)<a class="headerlink" href="#pipelined-execution-experimental" title="Permanent link">¶</a></h3>
+<p>Ballista has always run a query stage by stage: each stage writes its output to shuffle files, and the next stage
+starts when they are complete. That is robust and lets AQE replan between stages, but each stage boundary costs
+time, which matters most for interactive queries.</p>
+<p>56.0.0 adds an opt-in pipelined mode. The scheduler places every task of a job up front, and stages stream
+record batches to each other over Arrow Flight instead of through shuffle files. Results stream to the client and
+to Flight SQL as they are produced. Joins are planned by size, since there is no measured input to adapt to.</p>
+<p>Pipelined execution is experimental. It is enabled per session with <code>ballista.execution.mode = pipelined</code> and
+needs push-based scheduling. Pipelined jobs are planned statically, so AQE does not apply to them, and a failed
+task fails the whole job rather than being retried. The default mode, now called <code>staged</code>, is unchanged. The
+<a href="https://datafusion.apache.org/ballista/user-guide/pipelined-execution.html">pipelined execution guide</a> describes when to use it.</p>
+<h2 id="memory-usage">Memory usage<a class="headerlink" href="#memory-usage" title="Permanent link">¶</a></h2>
+<p>Executor memory is what a cluster is sized for, and paid for: each executor reserves it for the whole job,
+whether it uses it or not. So as well as how fast Ballista is, we wanted to know how little memory it needs.</p>
+<p>We ran TPC-H Q18 at scale factor 1000 on a smaller cluster: two servers with 32 CPU cores and 125 GiB of memory
+each, running 2 executors of 16 CPUs, with the data on local disk. Q18 aggregates all of <code>lineitem</code> by order key,
+about 1.5 billion groups, and joins the result back to <code>orders</code>, <code>customer</code> and <code>lineitem</code>, which makes it the most
+memory-intensive query in TPC-H. Each engine ran it at 64 GiB per executor and then at smaller and smaller sizes,
+until the query no longer finished without an executor running out of memory. Spark and Comet were each run with
+several divisions of executor memory between the heap, off-heap memory and overhead. Ballista ran with its
+default settings.</p>
+<p><img alt="Bar chart of the smallest executor memory at which TPC-H Q18 finished: Ballista 8 GiB in 132 seconds; Spark between 12 and 18 GiB depending on configuration; Spark with Comet between 20 and 24 GiB." class="img-fluid" src="/blog/images/datafusion-ballista-56.0.0/tpch_q18_memory_smallest.svg" width="100%"/></p>
+<p>Ballista finished in 8 GiB per executor. Spark needed 12 GiB in its best configuration, with half of its memory
+off-heap, and 18 GiB with all of it on the heap and the default overhead. Spark with <a href="/blog/2026/11/02/datafusion-comet-1.2.0/">Comet 1.2.0</a> needed 20 GiB, with three quarters
+off-heap.</p>
+<p><img alt="Line chart of TPC-H Q18 time against executor memory. Ballista stays near 130 seconds from 64 GiB down to 8 GiB. Spark + Comet stays near 150 seconds down to 20 GiB. Spark rises from 330 seconds at 64 GiB to 387 seconds at 12 GiB." class="img-fluid" src="/blog/images/datafusion-ballista-56.0.0/tpch_q18_memory_time.svg" width="100%"/></p>
+<p>Ballista's time barely changed as its memory shrank: 133 seconds at 64 GiB and 132 seconds at 8 GiB. Since
+55.0.0, executors size their memory pool from the container's limit by default and spill to disk under
+pressure, so Ballista ran the query in whatever memory it was given. Spark slowed by 17% on the way to its
+smallest size. Comet, at about 150 seconds, was faster than Spark at every size it completed but needed the most
+memory. Every Comet failure was an executor exceeding its container's limit rather than an error from Comet's
+memory pool, consistent with the native memory outside the pool that <a href="/blog/2026/10/01/datafusion-comet-1.1.0/">Comet 1.1.0 began to measure</a>.</p>
+<p>This is one query on one cluster, and each size ran once, so a size close to an engine's limit could go either
+way on another run. Below 8 GiB, Ballista executors ran out of memory and were restarted. At 6 GiB the query
+still finished, at about a third of its usual speed, but at 5 GiB and below it stopped making progress instead of
+failing (<a href="https://github.com/apache/datafusion-ballista/issues/2856">#2856</a>). The <a href="https://datafusion.apache.org/ballista/contributors-guide/benchmarking/memory.html">memory usage page</a> has every run and how to reproduce them.</p>
+<p>Executors are also easier to size and debug. They report their memory use in heartbeats and log how much memory
+they have allocated, including memory the pool does not track, and when a task runs out of memory, the error
+names the operators holding the most memory. Spill files now go to the executor's work directory, whose free
+space sets the spill limit by default. Executors also raise their open file limit at startup: a task holds a
+file for each shuffle partition it reads or writes, and with the common limit of 1024, TPC-H at 128 partitions
+or more failed with <code>Too many open files</code>. The executor can now also be built with jemalloc as its allocator
+(the <code>jemalloc</code> feature) instead of mimalloc.</p>
+<h2 id="adaptive-query-execution">Adaptive query execution<a class="headerlink" href="#adaptive-query-execution" title="Permanent link">¶</a></h2>
+<p>AQE, the default since 55.0.0, replans a query between stages using statistics from the stages that have
+completed. This release gives it better statistics and lets it do more with them.</p>
+<h3 id="better-statistics-safer-broadcasts">Better statistics, safer broadcasts<a class="headerlink" href="#better-statistics-safer-broadcasts" title="Permanent link">¶</a></h3>
+<p>A shuffle used to carry row counts and sizes but no distinct counts, so after a shuffle DataFusion estimated an
+inner join at the size of its smaller input. For a join on a foreign key that can be wrong by the join's whole
+fan-out. In Q21 at SF1000, a join estimated at 399,809 rows produced 151,688,609, AQE broadcast it, and the job
+failed.</p>
+<p>Two changes fix this. Shuffle writers now sketch the distinct count of each partitioning key with HyperLogLog
+(<code>ballista.shuffle.collect_distinct_counts</code>), so AQE estimates joins after a shuffle from distinct counts as
+well as row counts. And when a join's build side is itself an unexecuted join whose size is only an estimate,
+AQE now runs it as its own stage and measures it before deciding to broadcast it
+(<code>ballista.optimizer.stage_build_side</code>).</p>
+<h3 id="doing-less-work">Doing less work<a class="headerlink" href="#doing-less-work" title="Permanent link">¶</a></h3>
+<ul>
+<li><strong>Exchange reuse.</strong> When a query reads the same subplan more than once, such as a common table expression
+  joined to itself or Q15's revenue view, AQE now runs its stage once and lets every reader share the output
+  (<code>ballista.planner.reuse_exchange.enabled</code>, on by default).</li>
+<li><strong>Physical plans through AQE.</strong> Clients that build their own physical plans and submit them directly, for
+  example with their own operators between DataFusion repartitions, used to get the static planner. They now go
+  through AQE, like SQL and DataFrame queries.</li>
+<li><strong>Coalescing to one partition.</strong> With <code>ballista.planner.coalesce.enabled</code>, a stage whose whole input fits in
+  one target-sized partition is now coalesced all the way down to a single task, as Spark does for final
+  aggregates, small joins and the sorts below an <code>ORDER BY</code>.</li>
+<li><strong>Skew joins (opt-in).</strong> With <code>ballista.planner.skew_join.enabled</code>, AQE splits a skewed partition of a
+  partitioned join into smaller tasks and replicates the matching partition of the other side, so one hot key
+  no longer serializes the join on a single task.</li>
+<li><strong>Extension rules.</strong> Projects that embed the scheduler can add their own rules to adaptive planning, and
+  can tell the coalesce rule that their own operators accept a changed partition count, so stages that run
+  them get partition coalescing too.</li>
+</ul>
+<h3 id="runtime-filters-opt-in">Runtime filters (opt-in)<a class="headerlink" href="#runtime-filters-opt-in" title="Permanent link">¶</a></h3>
+<p>With <code>ballista.planner.runtime_filter.enabled</code>, AQE builds Bloom, IN-list and min/max summaries of the build side
+of inner and semi hash joins and applies them to the probe side, so rows that cannot match are dropped as the
+probe side is scanned. Probe stages never wait for a filter: a stage uses the filters whose builds are complete
+when it starts, and runs without them otherwise. Broadcast joins can use them too, and <code>EXPLAIN ANALYZE</code> shows
+how many rows each filter pruned.</p>
+<h3 id="correctness">Correctness<a class="headerlink" href="#correctness" title="Permanent link">¶</a></h3>
+<p>Much of the AQE work in this cycle was making replanning safe. A stage cancelled by a replan is now retired and
+its late tasks discarded, a stage that is rolled back discards its partial outputs before it runs again, a
+failed stage transition no longer drops the stage from the graph, and intermediate shuffle files are freed when
+an adaptive job succeeds. Aggregates above joins whose strategy is still undecided keep their partial and final
+phases, and semi joins with volatile expressions are no longer moved. An AQE job that loses the output of a
+stage that has already finished now fails, instead of hanging; rerunning that stage is still to come (<a href="https://github.com/apache/datafusion-ballista/issues/1986">#1986</a>).</p>
+<h2 id="caching-dataframes">Caching DataFrames<a class="headerlink" href="#caching-dataframes" title="Permanent link">¶</a></h2>
+<p><code>DataFrame::cache()</code> now works on a cluster. Once <code>ballista.cache.noop</code> is set to <code>false</code>, the first query on a
+cached DataFrame runs the cached part as a job of its own and keeps its output on the executors, and later
+queries in the same session read that output instead of computing it again:</p>
+<pre><code class="language-rust">ctx.sql("SET ballista.cache.noop = false").await?;
+let cached = ctx.table("t").await?.filter(col("x").gt(lit(5)))?.cache().await?;
+cached.clone().count().await?; // builds the cache, then reads it
+cached.collect().await?;       // reads it
+</code></pre>
+<p>The cache is built in staged mode, and queries over it run in the session's mode, so a pipelined session can
+read a cache with streaming queries. Cached data lives on the executors, so the scheduler also recovers it. If a
+query loses part of a cache it reads, because the executor holding it is lost or a fetch from it fails, the stage
+reading it rolls back, the cache is rebuilt, and the query carries on from there. Queries planned by AQE, and
+pipelined queries once their tasks have started, cannot resume yet, and fail instead with an error that says to
+retry, and the retry rebuilds the cache. A session's caches are dropped when the session is removed, and an
+operator can turn caching off for the whole cluster with the scheduler's <code>--disable-dataframe-cache</code> flag.</p>
+<p>Cached data is not evicted yet, so cache only what you reuse. The <a href="https://datafusion.apache.org/ballista/user-guide/tuning-guide.html#caching-dataframes">tuning guide</a> has a full example in both
+execution modes, and the <a href="https://datafusion.apache.org/ballista/contributors-guide/dataframe-cache.html">DataFrame cache design</a> describes how it works.</p>
+<h2 id="robustness-and-operations">Robustness and operations<a class="headerlink" href="#robustness-and-operations" title="Permanent link">¶</a></h2>
+<h3 id="shutting-down-cleanly">Shutting down cleanly<a class="headerlink" href="#shutting-down-cleanly" title="Permanent link">¶</a></h3>
+<p>The scheduler, executors and the Docker images now handle <code>SIGTERM</code>, so <code>docker stop</code> and Kubernetes pod
+termination reach Ballista instead of waiting out the grace period. Executors finish their running tasks before
+they exit. The scheduler stops accepting new jobs, over gRPC and Flight SQL alike, lets its active jobs finish,
+and then drains its connections, all within <code>--graceful-shutdown-timeout-seconds</code>.</p>
+<h3 id="a-standalone-result-service">A standalone result service<a class="headerlink" href="#a-standalone-result-service" title="Permanent link">¶</a></h3>
+<p>Clients that cannot reach the executors, as is common on Kubernetes, used to fetch results through a proxy
+embedded in the scheduler, where every result byte competed with planning and scheduling. The new
+<code>ballista-result-service</code> is a stateless Arrow Flight service that forwards each fetch to the executor holding
+the partition, and can be scaled on its own behind a load balancer. The embedded proxy is deprecated and will
+be removed in 57.0.0.</p>
+<h3 id="errors-instead-of-wrong-answers">Errors instead of wrong answers<a class="headerlink" href="#errors-instead-of-wrong-answers" title="Permanent link">¶</a></h3>
+<p>Several plans could previously return wrong results with no error. They now either return correct results or
+fail clearly:</p>
+<ul>
+<li>A range repartition in a submitted physical plan was dropped, so a distributed global sort returned partitions
+  that were sorted but overlapping. It is now planned as a shuffle.</li>
+<li>When a stage is split between tasks, a leaf operator the scheduler did not know how to restrict to a task's
+  partitions ran all of them, so some partitions were returned twice and others not at all. The scheduler now
+  fails the job, and projects with custom operators can teach it how to restrict them.</li>
+<li>A task whose status update carried metrics the scheduler could not merge had its status dropped, and under
+  pull scheduling, tasks that did not fit in one poll response never ran and the job hung. Both are fixed, and an
+  unreadable shuffle block is now reported as a fetch failure so the stage that wrote it reruns.</li>
+<li>Nested-loop joins that emit their build rows, such as <code>LEFT</code> and <code>FULL</code> joins, emitted them once per task when
+  their probe side was split between tasks. They now run as a single task.</li>
+<li>In a stage split between tasks, a <code>UNION ALL</code> branch that merges its input, such as one with a <code>LIMIT</code>, was run
+  by every task. Such a branch now gets a stage of its own.</li>
+<li>Pull-based executors no longer take on more partitions than they have vcores.</li>
+<li>Jobs whose rollback fails after an executor is lost now fail instead of hanging.</li>
+</ul>
+<p>The TPC-H SF10 and TPC-DS SF1 suites now run against every code change before it merges, through a merge
+queue, in addition to the high-availability chaos tests added in 55.0.0.</p>
+<h2 id="python">Python<a class="headerlink" href="#python" title="Permanent link">¶</a></h2>
+<p>The Python bindings for 56.0.0 will be released separately, after this release. In them, the Python client has
+been rebuilt on DataFusion Python's foreign function interface. <code>BallistaSessionContext</code> now returns a standard
+<code>datafusion.SessionContext</code> with a Ballista query planner installed, so every operation that executes a plan,
+including <code>collect</code>, <code>to_pandas</code>, <code>write_parquet</code> and <code>EXPLAIN ANALYZE</code>, runs on the cluster without a wrapper in
+between. Python UDFs are supported, as is S3, and a pure-Python client is available as the
+<code>python-client</code> extra for environments where the native client does not fit.</p>
+<h2 id="apache-iceberg-experimental">Apache Iceberg (experimental)<a class="headerlink" href="#apache-iceberg-experimental" title="Permanent link">¶</a></h2>
+<p>The new <code>ballista-iceberg</code> crate, in <code>integrations/iceberg</code>, lets Ballista scan <a href="https://iceberg.apache.org/">Apache Iceberg</a> tables. On top of
+<a href="https://github.com/apache/datafusion-iceberg">iceberg-datafusion</a>, it adds the codecs that send Iceberg tables and scans between the client, the scheduler and
+the executors, pins each table to one version for the whole query, and mounts Iceberg catalogs on the scheduler
+for Flight SQL clients. It is not published to crates.io yet, because it depends on unreleased revisions of
+iceberg-rust; see the <a href="https://datafusion.apache.org/ballista/user-guide/iceberg.html">Iceberg guide</a> to build it.</p>
+<h2 id="other-changes">Other changes<a class="headerlink" href="#other-changes" title="Permanent link">¶</a></h2>
+<ul>
+<li>Hash shuffles can place rows by a partition id that the client computes, so Ballista can match data that is
+  already partitioned by another function, such as Spark's Murmur3 hash for bucketed tables.</li>
+<li><code>DESCRIBE</code> works on Ballista tables.</li>
+<li><code>ComposedLogicalExtensionCodec</code> combines logical extension codecs, so a project can use several.</li>
+<li>The <code>spark-compat</code> feature has been removed.</li>
+<li>S3 credentials no longer appear in debug and trace logs.</li>
+</ul>
+<h2 id="upgrading">Upgrading<a class="headerlink" href="#upgrading" title="Permanent link">¶</a></h2>
+<p>Ballista 56.0.0 uses DataFusion 56.0.0 and Arrow 60. The wire format between the scheduler and executors has
+changed (protocol version 4), so they must be upgraded together. Several scheduler and executor APIs gained
+fields, and the scheduler's embedded Flight proxy is deprecated and will be removed in 57.0.0. The Python client's
+API changes described above, and the deprecation of its <code>cluster_config</code> argument, arrive with the 56.0.0 Python
+bindings. The <a href="https://datafusion.apache.org/ballista/upgrading/56.0.0.html">upgrade guide</a> lists every change and what to do about it.</p>
+<h2 id="thank-you">Thank You<a class="headerlink" href="#thank-you" title="Permanent link">¶</a></h2>
+<p>Thank you to everyone who contributed to this release, including Andy Grove, Marko Milenković, Noah Kusaba, Ville
+Brofeldt, Akshay Chitneni, Richard Durkee, Vikrant Mehta, Bharadwaj Pendyala, Samuel James, Xuanyi Li, Ethan
+Woodbury, and everyone who contributed code, reviews, bug reports, and feedback. See the <a href="https://github.com/apache/datafusion-ballista/blob/56.0.0/docs/source/changelog/56.0.0.md">changelog</a> for the
+complete list of changes and contributors.</p>
+
+<!--
+  Comments Section
+  Loaded only after explicit visitor consent to comply with ASF policy.
+-->
+
+<div>
+  <hr>
+  <h3 id="comments">Comments<a class="headerlink" href="#comments" title="Permanent link">&para;</a></h3>
+
+  <!-- Local loader script -->
+  <script src="/blog/js/giscus-consent.js" defer></script>
+
+  <!-- Consent UI -->
+  <div id="giscus-consent">
+    <p>
+        We use <a href="https://giscus.app/">Giscus</a> for comments, powered by GitHub Discussions.
+        To respect your privacy, Giscus and comments will load only if you click "Show Comments"
+    </p>
+
+    <div class="consent-actions">
+      <button id="giscus-load" type="button">Show Comments</button>
+      <button id="giscus-revoke" type="button" hidden>Hide Comments</button>
+    </div>
+
+    <noscript>JavaScript is required to load comments from Giscus.</noscript>
+  </div>
+
+  <!-- Container where Giscus will render -->
+  <div id="comment-thread"></div>
+</div>      </div>
+      <aside class="toc-container d-none d-md-block col-md-4 col-xl-3 ms-xl-2">
+        <div class="toc"><span class="toctitle">Contents</span><ul>
+<li><a href="#performance">Performance</a><ul>
+<li><a href="#where-the-time-went">Where the time went</a></li>
+<li><a href="#pipelined-execution-experimental">Pipelined execution (experimental)</a></li>
+</ul>
+</li>
+<li><a href="#memory-usage">Memory usage</a></li>
+<li><a href="#adaptive-query-execution">Adaptive query execution</a><ul>
+<li><a href="#better-statistics-safer-broadcasts">Better statistics, safer broadcasts</a></li>
+<li><a href="#doing-less-work">Doing less work</a></li>
+<li><a href="#runtime-filters-opt-in">Runtime filters (opt-in)</a></li>
+<li><a href="#correctness">Correctness</a></li>
+</ul>
+</li>
+<li><a href="#caching-dataframes">Caching DataFrames</a></li>
+<li><a href="#robustness-and-operations">Robustness and operations</a><ul>
+<li><a href="#shutting-down-cleanly">Shutting down cleanly</a></li>
+<li><a href="#a-standalone-result-service">A standalone result service</a></li>
+<li><a href="#errors-instead-of-wrong-answers">Errors instead of wrong answers</a></li>
+</ul>
+</li>
+<li><a href="#python">Python</a></li>
+<li><a href="#apache-iceberg-experimental">Apache Iceberg (experimental)</a></li>
+<li><a href="#other-changes">Other changes</a></li>
+<li><a href="#upgrading">Upgrading</a></li>
+<li><a href="#thank-you">Thank You</a></li>
+</ul>
+</div>
+      </aside>
+      <script src="/blog/js/toc-highlight.js" defer></script>
+    </div>
+  </div>
+</div>    
+    <!-- footer -->
+    <div class="row g-0">
+      <div class="col-12">
+        <p style="font-style: italic; font-size: 0.8rem; text-align: center;">
+          Copyright 2026, <a href="https://www.apache.org/">The Apache Software Foundation</a>, Licensed under the <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache License, Version 2.0</a>.<br/>
+          Apache&reg; and the Apache logo are trademarks of The Apache Software Foundation.
+        </p>
+        <p style="font-size: 0.8rem; text-align: center;">
+          <a href="https://www.apache.org/">Foundation</a> |
+          <a href="https://www.apache.org/events/current-event.html">Events</a> |
+          <a href="https://www.apache.org/licenses/">License</a> |
+          <a href="https://www.apache.org/security/">Security</a> |
+          <a href="https://www.apache.org/foundation/sponsorship.html">Sponsorship</a> |
+          <a href="https://www.apache.org/foundation/thanks.html">Thanks</a> |
+          <a href="https://privacy.apache.org/policies/privacy-policy-public.html">Privacy</a>
+        </p>
+      </div>
+    </div>
+    <script src="/blog/js/bootstrap.bundle.min.js"></script>  </main>
+  </body>
+</html>
