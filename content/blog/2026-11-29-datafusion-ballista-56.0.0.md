@@ -1,7 +1,7 @@
 ---
 layout: post
 title: Apache DataFusion Ballista 56.0.0 Released
-date: 2026-11-30
+date: 2026-11-29
 author: pmc
 categories: [release]
 ---
@@ -22,11 +22,6 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 {% endcomment %}
--->
-
-<!--
-Before publishing:
-- TODO: set the date (front matter and file name) to the release date.
 -->
 
 [TOC]
@@ -160,7 +155,7 @@ alt="Bar chart of the smallest executor memory at which TPC-H Q18 finished: Ball
 />
 
 Ballista finished in 8 GiB per executor. Spark needed 12 GiB in its best configuration, with half of its memory
-off-heap, and 18 GiB with all of it on the heap. Spark with [Comet 1.2.0] needed 20 GiB, with three quarters
+off-heap, and 18 GiB with all of it on the heap and the default overhead. Spark with [Comet 1.2.0] needed 20 GiB, with three quarters
 off-heap.
 
 <img
@@ -361,6 +356,7 @@ bindings. The [upgrade guide] lists every change and what to do about it.
 
 Thank you to everyone who contributed to this release, including Andy Grove, Marko Milenković, Noah Kusaba, Ville
 Brofeldt, Akshay Chitneni, Richard Durkee, Vikrant Mehta, Bharadwaj Pendyala, Samuel James, Xuanyi Li, Ethan
-Woodbury, and everyone who contributed code, reviews, bug reports, and feedback. See the [changelog] for the complete list of changes and contributors.
+Woodbury, and everyone who contributed code, reviews, bug reports, and feedback. See the [changelog] for the
+complete list of changes and contributors.
 
 [changelog]: https://github.com/apache/datafusion-ballista/blob/56.0.0/docs/source/changelog/56.0.0.md
