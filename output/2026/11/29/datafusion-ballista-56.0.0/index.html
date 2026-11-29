@@ -111,8 +111,8 @@ faster, making AQE's decisions better, and making the scheduler and executors be
 wrong.</p>
 <p>The highlights:</p>
 <ul>
-<li><strong>Faster</strong>: Ballista now runs our 1 TB benchmark derived from TPC-H 2.2x faster than Apache Spark by default,
-  up from 1.79x in 55.0.0, and 3.4x faster with a new, experimental pipelined execution mode.</li>
+<li><strong>Faster</strong>: Ballista now runs our 1 TB benchmark derived from TPC-H 2.3x faster than Apache Spark by default,
+  up from 1.79x in 55.0.0, and 3.6x faster with a new, experimental pipelined execution mode.</li>
 <li><strong>Less memory</strong>: on the most memory-intensive query in that benchmark, Ballista finished in less executor
   memory than Spark or Spark with Apache DataFusion Comet, and ran just as fast in 8 GiB as in 64 GiB.</li>
 <li><strong>Better adaptive plans</strong>: AQE now sees distinct counts from shuffles, measures a join's output before
@@ -127,16 +127,15 @@ wrong.</p>
 <p>We benchmarked Ballista against <a href="https://spark.apache.org/">Apache Spark</a> 4.1.3, and against Spark 4.1.3 with <a href="https://datafusion.apache.org/comet/">Apache DataFusion Comet</a>
 1.1.0, on TPC-H at scale factor 1000, with the data stored as Parquet on S3. All three ran on the same Kubernetes
 cluster with 32 executors, each with 8 vCPU and 64 GiB of memory, and each query time is the mean of two runs
-including the cold first run. The Ballista results were measured on <code>main</code> during the release cycle, at commit
-[<code>d9872080</code>].</p>
-<p><img alt="Bar chart of total time for the 22 queries: Apache Spark 4.1.3 takes 898 seconds, Ballista staged (default) 405 seconds, 2.2x faster, and Ballista pipelined (experimental) 261 seconds, 3.4x faster." class="img-fluid" src="/blog/images/datafusion-ballista-56.0.0/tpch_sf1000_total.svg" width="100%"/></p>
-<p>Ballista ran the 22 queries in 405.0 seconds, down from the 502.4 seconds we reported for 55.0.0 on the same
-cluster. That is 2.2x faster than Spark's 898.2 seconds, and Ballista was faster on 20 of the 22 queries, with
-the largest gaps on Q1 (4.9x), Q18 (3.8x) and Q17 (3.7x).</p>
-<p>In the 55.0.0 announcement Comet was 1.10x faster than Ballista overall. Ballista is now 1.12x faster than
-Comet's 455.1 seconds, though Comet still wins 13 of the 22 queries, and by more than 2x on Q14 and Q20. With the
-experimental pipelined mode described below, Ballista ran the suite in 260.9 seconds: 3.4x faster than Spark and
-1.7x faster than Comet, and faster than Spark on every query.</p>
+including the cold first run. The Ballista results were measured on the 56.0.0 release, at commit [<code>40a6197a</code>].</p>
+<p><img alt="Bar chart of total time for the 22 queries: Apache Spark 4.1.3 takes 898 seconds, Ballista staged (default) 389 seconds, 2.3x faster, and Ballista pipelined (experimental) 253 seconds, 3.6x faster." class="img-fluid" src="/blog/images/datafusion-ballista-56.0.0/tpch_sf1000_total.svg" width="100%"/></p>
+<p>Ballista ran the 22 queries in 389.4 seconds, down from the 502.4 seconds we reported for 55.0.0 on the same
+cluster. That is 2.3x faster than Spark's 898.2 seconds, and Ballista was faster on 21 of the 22 queries, with
+the largest gaps on Q1 (5.4x), Q11 (5.0x) and Q18 (4.1x).</p>
+<p>In the 55.0.0 announcement Comet was 1.10x faster than Ballista overall. Ballista is now 1.17x faster than
+Comet's 455.1 seconds, though Comet still wins 12 of the 22 queries, and by more than 2x on Q14 and Q20. With the
+experimental pipelined mode described below, Ballista ran the suite in 252.9 seconds: 3.6x faster than Spark and
+1.8x faster than Comet, and faster than Spark on every query.</p>
 <p>These are not tuned comparisons. Spark and Comet ran 16 tasks on each executor's 8 vCPU, while Ballista ran 8,
 and Comet had an extra 32 GiB of off-heap memory per executor. The Spark and Comet results come from an earlier
 run with separate scripts and their own phrasing of the queries, so they are not an exact like-for-like
