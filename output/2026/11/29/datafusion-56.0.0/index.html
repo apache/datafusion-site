@@ -1,0 +1,753 @@
+<!doctype html>
+<html class="no-js" lang="en" dir="ltr">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="x-ua-compatible" content="ie=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Apache DataFusion 56.0.0 Released - Apache DataFusion Blog</title>
+<link href="/blog/favicon.ico" rel="icon" type="image/x-icon">
+<link href="/blog/favicon.ico" rel="shortcut icon" type="image/x-icon">
+<link href="/blog/css/bootstrap.min.css" rel="stylesheet">
+<link href="/blog/css/fontawesome.all.min.css" rel="stylesheet">
+<link href="/blog/css/headerlink.css" rel="stylesheet">
+<link href="/blog/highlight/default.min.css" rel="stylesheet">
+<link href="/blog/css/app.css" rel="stylesheet">
+<link href="/blog/css/dark-mode.css" rel="stylesheet">
+<script src="/blog/js/dark-mode.js"></script>
+<script src="/blog/highlight/highlight.js"></script>
+<script>hljs.highlightAll();</script>  </head>
+  <body class="d-flex flex-column h-100">
+  <main class="flex-shrink-0">
+<!-- nav bar -->
+<nav class="navbar navbar-expand-lg navbar-dark bg-dark sticky-top" aria-label="Fifth navbar example">
+    <div class="container-fluid navbar-content">
+        <a class="navbar-brand" href="/blog/"><img src="/blog/images/logo_original4x.png" style="height: 32px;"/> Apache DataFusion Blog</a>
+        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarADP" aria-controls="navbarADP" aria-expanded="false" aria-label="Toggle navigation">
+            <span class="navbar-toggler-icon"></span>
+        </button>
+
+        <div class="collapse navbar-collapse" id="navbarADP">
+            <ul class="navbar-nav me-auto mb-2 mb-lg-0">
+                <li class="nav-item">
+                    <a class="nav-link" href="/blog/about.html">About</a>
+                </li>
+                <li class="nav-item">
+                    <a class="nav-link" href="/blog/feed.xml">RSS</a>
+                </li>
+            </ul>
+            <button id="dark-mode-toggle" type="button" class="dark-mode-toggle" aria-label="Toggle dark mode" aria-pressed="false" title="Toggle dark mode">
+                <span class="sun-icon" aria-hidden="true">☀</span>
+                <span class="moon-icon" aria-hidden="true">☾</span>
+            </button>
+        </div>
+    </div>
+</nav>    
+<!-- article contents -->
+<div id="contents">
+  <div class="bg-white p-4 p-md-5 rounded">
+    <div class="row justify-content-center">
+      <div class="col-12 col-md-8 main-content">
+        <h1>
+          Apache DataFusion 56.0.0 Released
+        </h1>
+        <p><i>Posted on: Sun 29 November 2026 by pmc</i></p>
+
+        <aside class="toc-container d-md-none mb-2">
+          <div class="toc"><span class="toctitle">Contents</span><ul>
+<li><a href="#new-features">New Features ✨</a><ul>
+<li><a href="#asof-joins">ASOF Joins</a></li>
+<li><a href="#external-catalogs-in-sql">External Catalogs in SQL</a></li>
+<li><a href="#file-format-improvements">File Format Improvements</a></li>
+<li><a href="#more-sql-support">More SQL Support</a></li>
+<li><a href="#datafusion-cli-improvements">datafusion-cli Improvements</a></li>
+<li><a href="#versioned-documentation">Versioned Documentation</a></li>
+<li><a href="#improved-support-for-extension-types">Improved Support for Extension Types</a></li>
+</ul>
+</li>
+<li><a href="#ecosystem-highlights">Ecosystem Highlights 🌱</a><ul>
+<li><a href="#semi-structured-data-eg-json">Semi-Structured Data (e.g. JSON)</a></li>
+<li><a href="#geospatial-data">Geospatial Data</a></li>
+</ul>
+</li>
+<li><a href="#performance-improvements">Performance Improvements 🚀</a><ul>
+<li><a href="#faster-builds">Faster Builds</a></li>
+<li><a href="#faster-topk-and-limit-queries">Faster TopK and LIMIT Queries</a></li>
+<li><a href="#faster-joins">Faster Joins</a></li>
+<li><a href="#faster-aggregations-and-subqueries">Faster Aggregations and Subqueries</a></li>
+<li><a href="#faster-functions-and-expressions">Faster Functions and Expressions</a></li>
+</ul>
+</li>
+<li><a href="#stability-improvements">Stability Improvements 🛡️</a></li>
+<li><a href="#upgrade-guide-and-changelog">Upgrade Guide and Changelog 📖</a></li>
+<li><a href="#about-datafusion">About DataFusion</a></li>
+<li><a href="#how-to-get-involved">How to Get Involved</a></li>
+</ul>
+</div>
+        </aside>
+
+        <!--
+{% comment %}
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements.  See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to you under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License.  You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+{% endcomment %}
+-->
+
+<p>We are proud to announce the release of <a href="https://crates.io/crates/datafusion/56.0.0">DataFusion 56.0.0</a>, which includes many
+new features such as <code>ASOF</code> joins, SQL registration of external catalogs, Avro
+and ALP write support, better support for extension types, and many performance
+and stability improvements. The complete list of changes is available in the
+<a href="https://github.com/apache/datafusion/blob/branch-56/dev/changelog/56.0.0.md">changelog</a>. This release represents roughly 13 weeks of development and 1200
+commits. Thanks to the <a href="https://github.com/apache/datafusion/blob/branch-56/dev/changelog/56.0.0.md#credits">247 contributors</a> who made it possible.</p>
+<h2 id="new-features">New Features ✨<a class="headerlink" href="#new-features" title="Permanent link">¶</a></h2>
+<h3 id="asof-joins"><code>ASOF</code> Joins<a class="headerlink" href="#asof-joins" title="Permanent link">¶</a></h3>
+<p>DataFusion 56 adds <code>ASOF JOIN</code>, a long-standing feature request (<a href="https://github.com/apache/datafusion/issues/318">#318</a>) that
+matches each row on the left with the <em>closest</em> row on the right rather than an
+exact match. Such joins are common in time-series workloads such as finding the
+most recent quote for each trade, or aligning two sensors that sample at
+different rates.</p>
+<p>For example, given tables of <code>temperature</code> and <code>humidity</code> readings from two
+sensors that report at different times:</p>
+<table class="table">
+<thead>
+<tr>
+<th>id</th>
+<th>location</th>
+<th>ts</th>
+<th>temp</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>T1</td>
+<td>roof</td>
+<td>2026-11-20T09:30:05</td>
+<td>11.5</td>
+</tr>
+<tr>
+<td>T2</td>
+<td>roof</td>
+<td>2026-11-20T09:30:12</td>
+<td>11.7</td>
+</tr>
+<tr>
+<td>T3</td>
+<td>lobby</td>
+<td>2026-11-20T09:30:07</td>
+<td>20.1</td>
+</tr>
+</tbody>
+</table>
+<table class="table">
+<thead>
+<tr>
+<th>id</th>
+<th>location</th>
+<th>ts</th>
+<th>humidity</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>H1</td>
+<td>roof</td>
+<td>2026-11-20T09:30:00</td>
+<td>71.0</td>
+</tr>
+<tr>
+<td>H2</td>
+<td>roof</td>
+<td>2026-11-20T09:30:10</td>
+<td>70.5</td>
+</tr>
+<tr>
+<td>H3</td>
+<td>lobby</td>
+<td>2026-11-20T09:30:10</td>
+<td>45.2</td>
+</tr>
+</tbody>
+</table>
+<p>Since no temperature reading has the exact same timestamp as any humidity
+reading, a regular equality join on <code>location</code> and <code>ts</code> would match nothing.
+Instead, an <code>ASOF</code> join efficiently pairs each temperature reading with the most
+recent humidity reading at or before it:</p>
+<pre><code class="language-sql">SELECT t.id AS temp_id, h.id AS humidity_id, t.location, t.ts, t.temp, h.humidity
+FROM temperature AS t ASOF JOIN humidity AS h
+MATCH_CONDITION (t.ts &gt;= h.ts)
+ON t.location = h.location
+ORDER BY t.id;
+</code></pre>
+<pre><code class="language-text">+---------+-------------+----------+---------------------+------+----------+
+| temp_id | humidity_id | location | ts                  | temp | humidity |
++---------+-------------+----------+---------------------+------+----------+
+| T1      | H1          | roof     | 2026-11-20T09:30:05 | 11.5 | 71.0     |
+| T2      | H2          | roof     | 2026-11-20T09:30:12 | 11.7 | 70.5     |
+| T3      | NULL        | lobby    | 2026-11-20T09:30:07 | 20.1 | NULL     |
++---------+-------------+----------+---------------------+------+----------+
+</code></pre>
+<details>
+<summary>Full Example</summary>
+<pre><code class="language-sql">CREATE TABLE temperature (id VARCHAR, location VARCHAR, ts TIMESTAMP, temp DOUBLE) AS VALUES
+  ('T1', 'roof',  '2026-11-20T09:30:05', 11.5),
+  ('T2', 'roof',  '2026-11-20T09:30:12', 11.7),
+  ('T3', 'lobby', '2026-11-20T09:30:07', 20.1);
+
+CREATE TABLE humidity (id VARCHAR, location VARCHAR, ts TIMESTAMP, humidity DOUBLE) AS VALUES
+  ('H1', 'roof',  '2026-11-20T09:30:00', 71.0),
+  ('H2', 'roof',  '2026-11-20T09:30:10', 70.5),
+  ('H3', 'lobby', '2026-11-20T09:30:10', 45.2);
+
+SELECT t.id AS temp_id, h.id AS humidity_id, t.location, t.ts, t.temp, h.humidity
+FROM temperature AS t ASOF JOIN humidity AS h
+MATCH_CONDITION (t.ts &gt;= h.ts)
+ON t.location = h.location
+ORDER BY t.id;
+</code></pre>
+</details>
+<p>DataFusion supports the <a href="https://docs.snowflake.com/en/sql-reference/constructs/asof-join">Snowflake syntax</a>; please
+see the <a href="https://datafusion.apache.org/user-guide/sql/select.html#asof-join">documentation</a> for more details. Thanks to
+<a href="https://github.com/Xuanwo">@Xuanwo</a> for contributing this feature and to <a href="https://github.com/jayzhan211">@jayzhan211</a>,
+<a href="https://github.com/Kristofferjoha">@Kristofferjoha</a>, <a href="https://github.com/2010YOUY01">@2010YOUY01</a>, <a href="https://github.com/xudong963">@xudong963</a>, <a href="https://github.com/alamb">@alamb</a>, and <a href="https://github.com/jonathanc-n">@jonathanc-n</a>
+for reviews and improvements.</p>
+<h3 id="external-catalogs-in-sql">External Catalogs in SQL<a class="headerlink" href="#external-catalogs-in-sql" title="Permanent link">¶</a></h3>
+<p>Connecting DataFusion to an external catalog, such as an Iceberg REST catalog,
+previously required writing Rust code. DataFusion 56 adds support for
+<code>CREATE EXTERNAL CATALOG</code> and <code>DROP CATALOG</code> statements (<a href="https://github.com/apache/datafusion/pull/25112">#25112</a>) to attach
+catalogs with SQL in the same way as external tables:</p>
+<pre><code class="language-sql">CREATE EXTERNAL CATALOG my_catalog
+STORED AS ICEBERG
+LOCATION 's3://bucket/warehouse'
+OPTIONS ('catalog.uri' 'http://rest-catalog:8181', 'warehouse' 'my_catalog');
+
+SELECT * FROM my_catalog.sales.orders LIMIT 10;
+</code></pre>
+<p>Note that DataFusion does not include any catalog implementations itself.
+Instead, users register a <a href="https://docs.rs/datafusion/56.0.0/datafusion/catalog/trait.CatalogProviderFactory.html"><code>CatalogProviderFactory</code></a>
+for each <code>STORED AS</code> type, and then attach catalogs with SQL; see the
+<a href="https://datafusion.apache.org/user-guide/sql/ddl.html#create-external-catalog"><code>CREATE EXTERNAL CATALOG</code> documentation</a>
+for more details.</p>
+<p>Thanks to <a href="https://github.com/pepijnve">@pepijnve</a> and <a href="https://github.com/TTyChud">@TTyChud</a> for this work.</p>
+<h3 id="file-format-improvements">File Format Improvements<a class="headerlink" href="#file-format-improvements" title="Permanent link">¶</a></h3>
+<p><strong>Writing Avro</strong>: DataFusion has been able to read <a href="https://avro.apache.org/">Apache Avro</a> files for a
+long time, and DataFusion 56 adds support for writing them:</p>
+<pre><code class="language-sql">COPY orders TO 'orders.avro' STORED AS AVRO;
+</code></pre>
+<details>
+<summary>Full Example</summary>
+<pre><code class="language-sql">CREATE TABLE orders (id INT, customer VARCHAR, total DOUBLE) AS VALUES
+  (1, 'alice', 42.50),
+  (2, 'bob', 17.25),
+  (3, 'carol', 99.99);
+
+-- Write the table to an Avro file
+COPY orders TO 'orders.avro' STORED AS AVRO;
+
+-- Read it back
+SELECT * FROM 'orders.avro';
++----+----------+-------+
+| id | customer | total |
++----+----------+-------+
+| 1  | alice    | 42.5  |
+| 2  | bob      | 17.25 |
+| 3  | carol    | 99.99 |
++----+----------+-------+
+</code></pre>
+</details>
+<p><strong>Parquet ALP Encoding</strong>: <a href="https://github.com/apache/parquet-format/blob/master/Encodings.md">ALP</a> (Adaptive Lossless floating-Point) is a new
+Parquet encoding that often stores <code>FLOAT</code> and <code>DOUBLE</code> columns much more
+compactly. DataFusion 56 can read and write ALP-encoded files:</p>
+<pre><code class="language-sql">COPY measurements TO 'measurements.parquet' STORED AS PARQUET
+OPTIONS (
+  'format.encoding::price' 'alp',
+  'format.dictionary_enabled::price' 'false'
+);
+</code></pre>
+<details>
+<summary>Full Example</summary>
+<pre><code class="language-sql">-- One million prices with two decimal places
+CREATE TABLE measurements AS
+SELECT i AS id, round(100000 * random(), 2) AS price
+FROM generate_series(1, 1000000) AS t(i);
+
+-- Write with the default settings, and with ALP for the price column
+COPY measurements TO 'default.parquet' STORED AS PARQUET;
+COPY measurements TO 'alp.parquet' STORED AS PARQUET
+OPTIONS (
+  'format.encoding::price' 'alp',
+  'format.dictionary_enabled::price' 'false'
+);
+
+-- Compare the size of the price column in the two files.
+-- Note that the ALP-encoded column is about a third smaller than with
+-- the default settings.
+SELECT 'default' AS file, encodings, total_compressed_size
+FROM parquet_metadata('default.parquet') WHERE path_in_schema = '"price"'
+UNION ALL
+SELECT 'alp', encodings, total_compressed_size
+FROM parquet_metadata('alp.parquet') WHERE path_in_schema = '"price"'
+ORDER BY total_compressed_size DESC;
++---------+------------------------------+-----------------------+
+| file    | encodings                    | total_compressed_size |
++---------+------------------------------+-----------------------+
+| default | [PLAIN, RLE, RLE_DICTIONARY] | 4481181               |
+| alp     | [RLE, ALP]                   | 3018657               |
++---------+------------------------------+-----------------------+
+</code></pre>
+</details>
+<p>Thanks to <a href="https://github.com/pepijnve">@pepijnve</a> and <a href="https://github.com/Surajsuthar">@Surajsuthar</a> for this work.</p>
+<h3 id="more-sql-support">More SQL Support<a class="headerlink" href="#more-sql-support" title="Permanent link">¶</a></h3>
+<p><strong><code>MATERIALIZED</code> CTEs</strong>: By default, DataFusion inlines Common Table Expressions
+(CTEs), so a CTE that is referenced multiple times is evaluated multiple times.
+DataFusion 56 supports the Postgres <code>WITH ... AS [NOT] MATERIALIZED</code> syntax to
+evaluate a CTE once and reuse the result (<a href="https://github.com/apache/datafusion/pull/25580">#25580</a>). The syntax is currently
+only recognized by the <code>postgres</code> SQL dialect.</p>
+<details>
+<summary>Example</summary>
+<pre><code class="language-sql">SET datafusion.sql_parser.dialect = 'postgres';
+
+-- The CTE runs once, so both references see the same random value
+WITH r AS MATERIALIZED (SELECT random() AS v)
+SELECT a.v = b.v AS same FROM r AS a, r AS b;
++------+
+| same |
++------+
+| true |
++------+
+
+-- Without MATERIALIZED, each reference evaluates random() separately
+WITH r AS (SELECT random() AS v)
+SELECT a.v = b.v AS same FROM r AS a, r AS b;
++-------+
+| same  |
++-------+
+| false |
++-------+
+</code></pre>
+</details>
+<p>Thanks to <a href="https://github.com/adriangb">@adriangb</a> for this work.</p>
+<h3 id="datafusion-cli-improvements"><code>datafusion-cli</code> Improvements<a class="headerlink" href="#datafusion-cli-improvements" title="Permanent link">¶</a></h3>
+<p><code>datafusion-cli</code> adds <a href="https://datafusion.apache.org/user-guide/cli/functions.html#parquet-file-metadata"><code>parquet_file_metadata</code></a> and
+<a href="https://datafusion.apache.org/user-guide/cli/functions.html#parquet-page-index"><code>parquet_page_index</code></a> table functions for inspecting
+Parquet files. Thanks to <a href="https://github.com/jay-dee7">@jay-dee7</a> for this work, with reviews from
+<a href="https://github.com/kumarUjjawal">@kumarUjjawal</a>.</p>
+<h3 id="versioned-documentation">Versioned Documentation<a class="headerlink" href="#versioned-documentation" title="Permanent link">¶</a></h3>
+<p>The <a href="https://datafusion.apache.org/">DataFusion documentation</a> site previously always reflected the latest
+<code>main</code> branch, making it hard to tell which features were available in what
+version. The site now has a version picker and publishes a snapshot of the
+documentation for each release. Thanks to <a href="https://github.com/yiaany">@yiaany</a> for this work and
+<a href="https://github.com/Omega359">@Omega359</a> for the original request.</p>
+<p><img alt="Screenshot of the DataFusion documentation site showing the new version picker, a drop-down menu listing Development (main) and releases 55.2.0, 54.1.0, 53.0.0, 52.0.0, 51.0.0, and 50.0.0." class="img-fluid" src="/blog/images/datafusion-56.0.0/versioned_docs.png" width="100%"/></p>
+<p><strong>Figure 1</strong>: The new version picker on the <a href="https://datafusion.apache.org/">DataFusion documentation</a> site.</p>
+<h3 id="improved-support-for-extension-types">Improved Support for Extension Types<a class="headerlink" href="#improved-support-for-extension-types" title="Permanent link">¶</a></h3>
+<p>As described in <a href="https://datafusion.apache.org/blog/2025/09/21/custom-types-using-metadata">the User Defined Types blog</a>, DataFusion's type system can be
+extended using <a href="https://arrow.apache.org/docs/format/Columnar.html#extension-types">Arrow extension types</a> to attach a logical type to an Arrow
+physical type. This technique allows the DataFusion ecosystem to add entirely
+new data types <em>without</em> changes to the DataFusion core (see
+<a href="#ecosystem-highlights">Ecosystem Highlights</a> below). DataFusion 56 improves this support in several
+ways:</p>
+<ul>
+<li>The SQL types <code>UUID</code> and <code>JSON</code> now map to the Arrow
+  <a href="https://arrow.apache.org/docs/format/CanonicalExtensions.html">canonical extension types</a> <code>arrow.uuid</code> and <code>arrow.json</code>.</li>
+<li><code>DESCRIBE</code>, <code>SHOW COLUMNS</code>, and <code>information_schema.columns</code> can show the
+  extension type name (such as <code>UUID</code>) rather than the storage type (such as
+  <code>FixedSizeBinary(16)</code>) for extension types registered with the session.</li>
+<li>Extension types are preserved when reading Parquet files with the default
+  settings.</li>
+<li>Extension types are preserved through more operators such as casts,
+  <code>min</code> / <code>max</code>, scalar subqueries, and <code>INSERT</code>.</li>
+</ul>
+<p>For example, a column declared with the SQL <code>JSON</code> type is stored as a standard
+Arrow string and tagged with the <code>arrow.json</code> extension type:</p>
+<pre><code class="language-sql">CREATE TABLE events (doc JSON);
+INSERT INTO events VALUES ('{"a":1}');
+SELECT doc,
+       arrow_typeof(doc)                           AS doc_type,
+       arrow_metadata(doc)['ARROW:extension:name'] AS doc_extension
+FROM events;
++---------+----------+---------------+
+| doc     | doc_type | doc_extension |
++---------+----------+---------------+
+| {"a":1} | Utf8     | arrow.json    |
++---------+----------+---------------+
+</code></pre>
+<p>Thanks to <a href="https://github.com/cblp">@cblp</a>, <a href="https://github.com/cyberbeam524">@cyberbeam524</a>, <a href="https://github.com/paleolimbot">@paleolimbot</a>, <a href="https://github.com/M-Tesla">@M-Tesla</a>, and
+<a href="https://github.com/osipovartem">@osipovartem</a> for this work.</p>
+<h2 id="ecosystem-highlights">Ecosystem Highlights 🌱<a class="headerlink" href="#ecosystem-highlights" title="Permanent link">¶</a></h2>
+<p>DataFusion is designed to be extended, and this section highlights two projects
+in the DataFusion ecosystem that are made possible by DataFusion's extension
+points.</p>
+<h3 id="semi-structured-data-eg-json">Semi-Structured Data (e.g. JSON)<a class="headerlink" href="#semi-structured-data-eg-json" title="Permanent link">¶</a></h3>
+<p>Parquet <a href="https://parquet.apache.org/docs/file-format/types/variantencoding/">Variant</a> is a type for storing semi-structured data, similar to JSON
+but with an efficient binary encoding, that was recently added to Apache Parquet
+and Apache Iceberg (see the <a href="https://parquet.apache.org/blog/2026/02/27/variant-type-in-apache-parquet-for-semi-structured-data/">blog on the Parquet site</a> for more details). The
+<a href="https://datafusion-contrib.github.io/datafusion-variant/">datafusion-variant</a> crate extends DataFusion to add the <code>VARIANT</code> SQL type and
+Spark-compatible functions. Register it with a single call to <code>register_all</code> on
+a <code>SessionContext</code>:</p>
+<pre><code class="language-rust">let mut ctx = SessionContext::new();
+datafusion_variant::register_all(&amp;mut ctx)?;
+</code></pre>
+<p>Then you can load, query, and store semi-structured data using SQL. For
+example, given an <code>events</code> table with a <code>VARIANT</code> column:</p>
+<pre><code class="language-sql">SELECT * FROM events;
++------------------------------------------------------------------+
+| event                                                            |
++------------------------------------------------------------------+
+| {"latency_ms":12,"service":"api","status":200,"tags":["cached"]} |
+| {"error":null,"latency_ms":85,"service":"api","status":500}      |
+| {"error":"Somethings not working","service":"api","status":504}  |
++------------------------------------------------------------------+
+</code></pre>
+<p>you can extract and filter on individual fields:</p>
+<pre><code class="language-sql">-- Extract fields with the Spark-style `:` operator
+SELECT event:service::VARCHAR, event:latency_ms::BIGINT
+FROM events
+WHERE event:status::BIGINT &gt;= 400;
++----------------------+-------------------------+
+| events.event:service | events.event:latency_ms |
++----------------------+-------------------------+
+| api                  | 85                      |
+| api                  | NULL                    |
++----------------------+-------------------------+
+</code></pre>
+<details>
+<summary>Full Example</summary>
+<pre><code class="language-sql">-- Load JSON data into a VARIANT column
+CREATE TABLE events AS
+SELECT parse_json(json_data) AS event
+FROM (VALUES
+    ('{"service":"api","status":200,"latency_ms":12,"tags":["cached"]}'),
+    ('{"service":"api","status":500,"latency_ms":85,"error":null}'),
+    ('{"service":"api","status":504,"error":"Somethings not working"}')
+) AS input(json_data);
+
+-- Show the contents of the table
+SELECT * FROM events;
+
+-- Extract fields with the Spark-style `:` operator
+SELECT event:service::VARCHAR, event:latency_ms::BIGINT
+FROM events
+WHERE event:status::BIGINT &gt;= 400;
+</code></pre>
+</details>
+<p>Variant columns can be written to Parquet files with <code>COPY</code> statements,
+optionally <a href="https://parquet.apache.org/docs/file-format/types/variantshredding/"><em>shredding</em> commonly used fields</a> into typed
+Parquet columns for faster queries:</p>
+<pre><code class="language-sql">COPY events TO 'shredded_events.parquet' STORED AS PARQUET
+OPTIONS ('variant.shredding' '{"event": "STRUCT&lt;service VARCHAR, status BIGINT&gt;"}');
+</code></pre>
+<p>The <code>datafusion-variant</code> crate is under active development; refer to the
+<a href="https://datafusion-contrib.github.io/datafusion-variant/">project documentation</a> for more details. Thanks to
+<a href="https://github.com/sdf-jkl">@sdf-jkl</a>, <a href="https://github.com/friendlymatthew">@friendlymatthew</a>, <a href="https://github.com/alamb">@alamb</a>, <a href="https://github.com/raghuvanshraj">@raghuvanshraj</a>, <a href="https://github.com/getChan">@getChan</a>, and the
+other contributors for making it possible.</p>
+<h3 id="geospatial-data">Geospatial Data<a class="headerlink" href="#geospatial-data" title="Permanent link">¶</a></h3>
+<p><a href="https://github.com/datafusion-contrib/geodatafusion">geodatafusion</a> provides spatial extensions for DataFusion, built on the
+<a href="https://geoarrow.org/">GeoArrow</a> extension types and modeled after the <a href="https://postgis.net/docs/reference.html">PostGIS</a> SQL API. It includes
+around 90 spatial functions such as <a href="https://docs.rs/geodatafusion/latest/geodatafusion/udf/geo/measurement/struct.Distance.html"><code>ST_Distance</code></a> and
+<a href="https://docs.rs/geodatafusion/latest/geodatafusion/udf/geo/relationships/struct.Intersects.html"><code>ST_Intersects</code></a>, support for reading <a href="https://geoparquet.org/">GeoParquet</a>, reading and
+writing <a href="https://flatgeobuf.org/">FlatGeobuf</a>, and writing GeoJSON files, and Python bindings.</p>
+<p>Register its functions with a single call:</p>
+<pre><code class="language-rust">let ctx = SessionContext::new();
+geodatafusion::register(&amp;ctx);
+</code></pre>
+<p>And then you can query geometries using familiar PostGIS-style SQL:</p>
+<pre><code class="language-sql">SELECT ST_Distance(ST_Point(0, 0), ST_Point(3, 4)) AS dist;
++------+
+| dist |
++------+
+| 5.0  |
++------+
+
+SELECT ST_Area(ST_GeomFromText('POLYGON((0 0, 4 0, 4 4, 0 4, 0 0))')) AS area;
++------+
+| area |
++------+
+| 16.0 |
++------+
+</code></pre>
+<details>
+<summary>Full Example</summary>
+<pre><code class="language-sql">-- A table of named places
+CREATE TABLE places (name VARCHAR, x DOUBLE, y DOUBLE) AS VALUES
+  ('cafe',    1.0, 1.0),
+  ('library', 3.0, 4.0),
+  ('airport', 9.0, 9.0);
+
+-- The distance of each place from the origin, and whether it is inside
+-- the 5 x 5 "downtown" square
+SELECT name,
+       ST_AsText(ST_Point(x, y)) AS location,
+       round(ST_Distance(ST_Point(x, y), ST_Point(0, 0)), 2) AS distance,
+       ST_Intersects(
+         ST_Point(x, y),
+         ST_GeomFromText('POLYGON((0 0, 5 0, 5 5, 0 5, 0 0))')
+       ) AS downtown
+FROM places
+ORDER BY distance;
++---------+------------+----------+----------+
+| name    | location   | distance | downtown |
++---------+------------+----------+----------+
+| cafe    | POINT(1 1) | 1.41     | true     |
+| library | POINT(3 4) | 5.0      | true     |
+| airport | POINT(9 9) | 12.73    | false    |
++---------+------------+----------+----------+
+</code></pre>
+</details>
+<p>The current <code>geodatafusion</code> release works with DataFusion 55, and support for
+DataFusion 56 is <a href="https://github.com/datafusion-contrib/geodatafusion/issues/163">in progress</a>. Thanks to
+<a href="https://github.com/kylebarron">@kylebarron</a> for creating <code>geodatafusion</code>, and to <a href="https://github.com/Xuanwo">@Xuanwo</a>, <a href="https://github.com/gadomski">@gadomski</a>,
+<a href="https://github.com/ianthetechie">@ianthetechie</a>, <a href="https://github.com/sharkinsspatial">@sharkinsspatial</a>, and the other contributors for their work
+on it.</p>
+<h2 id="performance-improvements">Performance Improvements 🚀<a class="headerlink" href="#performance-improvements" title="Permanent link">¶</a></h2>
+<p>DataFusion 56 continues to get faster across the board. Here is a
+representative sample of the improvements in this release.</p>
+<table class="table">
+<thead>
+<tr>
+<th>Improvement</th>
+<th>Representative Result</th>
+<th>Area</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>IN</code> / <code>NOT IN</code> subqueries in the <code>SELECT</code> list</td>
+<td><a href="https://github.com/apache/datafusion/pull/25338">533 ms → 2 ms</a></td>
+<td>Subqueries</td>
+</tr>
+<tr>
+<td>Ordered <code>ARRAY_AGG</code> and <code>STRING_AGG</code></td>
+<td><a href="https://github.com/apache/datafusion/pull/24392">10.5x faster, 59% less memory</a></td>
+<td>Aggregation</td>
+</tr>
+<tr>
+<td><code>GROUP BY</code> on fully sorted keys</td>
+<td><a href="https://github.com/apache/datafusion/pull/25150">2.8x - 5x faster</a> <em>(micro)</em></td>
+<td>Aggregation</td>
+</tr>
+<tr>
+<td><code>array_agg(DISTINCT ...)</code> with many groups</td>
+<td><a href="https://github.com/apache/datafusion/pull/26357">up to 36x faster</a> <em>(micro)</em></td>
+<td>Aggregation</td>
+</tr>
+<tr>
+<td>Dynamic filters across join keys</td>
+<td><a href="https://github.com/apache/datafusion/pull/25255">up to 2.3x faster on Join Order Benchmark queries</a> (with Parquet filter pushdown)</td>
+<td>Joins</td>
+</tr>
+<tr>
+<td>Sort-merge joins with many matches per key</td>
+<td><a href="https://github.com/apache/datafusion/pull/26277">~35% faster</a> <em>(micro)</em></td>
+<td>Joins</td>
+</tr>
+<tr>
+<td>Nested loop join memory</td>
+<td><a href="https://github.com/apache/datafusion/pull/25371">2x lower peak memory</a></td>
+<td>Joins</td>
+</tr>
+<tr>
+<td><code>LAST_VALUE ... IGNORE NULLS</code></td>
+<td><a href="https://github.com/apache/datafusion/pull/26533">13.15 ms → 111 µs</a> <em>(micro)</em></td>
+<td>Window</td>
+</tr>
+<tr>
+<td>Planning <code>SELECT</code>s with many aggregates</td>
+<td><a href="https://github.com/apache/datafusion/pull/25739">5.9x faster for 1000 aggregates</a></td>
+<td>Planning</td>
+</tr>
+<tr>
+<td>Debug build of <code>datafusion</code> from scratch</td>
+<td><a href="https://github.com/apache/datafusion/pull/24329">~3x faster end to end, some crates up to 10x</a></td>
+<td>Build</td>
+</tr>
+</tbody>
+</table>
+<h3 id="faster-builds">Faster Builds<a class="headerlink" href="#faster-builds" title="Permanent link">¶</a></h3>
+<p>A debug build of the <code>datafusion</code> crate and its dependencies from scratch is
+now about 3x faster end to end, and some individual crates, including the core
+<code>datafusion</code> crate, compile up to 10x faster (see <a href="https://github.com/apache/datafusion/pull/24329">#24329</a>, <a href="https://github.com/apache/datafusion/pull/24325">#24325</a>, <a href="https://github.com/apache/datafusion/pull/24330">#24330</a>,
+<a href="https://github.com/apache/datafusion/pull/24326">#24326</a>). Thanks to <a href="https://github.com/Dandandan">@Dandandan</a>.</p>
+<h3 id="faster-topk-and-limit-queries">Faster TopK and <code>LIMIT</code> Queries<a class="headerlink" href="#faster-topk-and-limit-queries" title="Permanent link">¶</a></h3>
+<p>Queries that return only a few rows keep getting faster. DataFusion 56 can
+evaluate <code>ORDER BY ... LIMIT</code> <em>before</em> an outer join when the sort columns come
+from the preserved side, so far fewer rows are joined (<a href="https://github.com/apache/datafusion/pull/21621">#21621</a>). For example,
+this query now joins only three orders rather than every order:</p>
+<pre><code class="language-sql">SELECT o.id, o.total, c.name
+FROM orders AS o LEFT JOIN customers AS c ON o.customer_id = c.id
+ORDER BY o.total DESC
+LIMIT 3;
+</code></pre>
+<p>Parquet scans can now stop after reading only the <em>pages</em> that are guaranteed
+to satisfy a <code>LIMIT</code> query's filter (<a href="https://github.com/apache/datafusion/pull/25000">#25000</a>), and custom table providers can
+implement <code>OFFSET</code> pushdown, which is useful for paging through results
+(<a href="https://github.com/apache/datafusion/pull/25404">#25404</a>). Thanks to <a href="https://github.com/SubhamSinghal">@SubhamSinghal</a>, <a href="https://github.com/peterxcli">@peterxcli</a>, and <a href="https://github.com/martin-g">@martin-g</a>.</p>
+<h3 id="faster-joins">Faster Joins<a class="headerlink" href="#faster-joins" title="Permanent link">¶</a></h3>
+<p>Dynamic filters created by a join are now applied to <em>other</em> tables that are
+joined on the same key, and pushed through nested loop joins, skipping more data
+at the scan (<a href="https://github.com/apache/datafusion/pull/25255">#25255</a>, <a href="https://github.com/apache/datafusion/pull/25030">#25030</a>). The performance of dynamic filters created by
+partitioned hash joins has also significantly improved: with Parquet filter
+pushdown enabled, TPC-H is about 23% faster overall and some queries are up to
+2x faster (<a href="https://github.com/apache/datafusion/pull/26249">#26249</a>). Other join improvements include faster sort-merge joins
+(<a href="https://github.com/apache/datafusion/pull/26277">#26277</a>), a nested loop join that needs half the memory (<a href="https://github.com/apache/datafusion/pull/25371">#25371</a>), and
+rewriting joins against a single constant row into filters (<a href="https://github.com/apache/datafusion/pull/26404">#26404</a>).</p>
+<p>Thanks to <a href="https://github.com/jayzhan211">@jayzhan211</a>, <a href="https://github.com/yashrb24">@yashrb24</a>, <a href="https://github.com/devanbenz">@devanbenz</a>, <a href="https://github.com/andygrove">@andygrove</a>, <a href="https://github.com/2010YOUY01">@2010YOUY01</a>,
+and <a href="https://github.com/xudong963">@xudong963</a>.</p>
+<h3 id="faster-aggregations-and-subqueries">Faster Aggregations and Subqueries<a class="headerlink" href="#faster-aggregations-and-subqueries" title="Permanent link">¶</a></h3>
+<p>Aggregations over already sorted inputs now avoid hashing entirely
+(<a href="https://github.com/apache/datafusion/pull/25150">#25150</a>, <a href="https://github.com/apache/datafusion/pull/26370">#26370</a>), and ordered <code>ARRAY_AGG</code> and <code>STRING_AGG</code> are over 10x
+faster while using less than half the memory (<a href="https://github.com/apache/datafusion/pull/24392">#24392</a>). <code>IN</code> and <code>NOT IN</code>
+subqueries used as expressions (for example in the <code>SELECT</code> list) are now
+planned as a single join, which makes some queries hundreds of times faster
+(<a href="https://github.com/apache/datafusion/pull/25338">#25338</a>). Thanks to <a href="https://github.com/QinXi-ai">@QinXi-ai</a>, <a href="https://github.com/geoffreyclaude">@geoffreyclaude</a>, <a href="https://github.com/lyne7-sc">@lyne7-sc</a>,
+<a href="https://github.com/zhuqi-lucas">@zhuqi-lucas</a>, and <a href="https://github.com/adriangb">@adriangb</a>.</p>
+<h3 id="faster-functions-and-expressions">Faster Functions and Expressions<a class="headerlink" href="#faster-functions-and-expressions" title="Permanent link">¶</a></h3>
+<p>As in previous releases, many functions are faster, including <code>upper</code>, <code>lower</code>,
+<code>translate</code>, <code>replace</code>, <code>left</code>, <code>right</code>, and <code>levenshtein</code>, along with <code>IN</code>
+list evaluation. Thanks to <a href="https://github.com/neilconway">@neilconway</a>, <a href="https://github.com/geoffreyclaude">@geoffreyclaude</a>, <a href="https://github.com/andygrove">@andygrove</a>,
+<a href="https://github.com/Rich-T-kid">@Rich-T-kid</a>, and <a href="https://github.com/comphead">@comphead</a> for making this happen.</p>
+<h2 id="stability-improvements">Stability Improvements 🛡️<a class="headerlink" href="#stability-improvements" title="Permanent link">¶</a></h2>
+<p><strong>Correctness</strong>: As a foundational piece of technology, it is important that
+DataFusion's results can be relied on. During this release cycle the community
+systematically focused on finding and fixing bugs that produced incorrect
+results. The tracking epic (<a href="https://github.com/apache/datafusion/issues/26672">#26672</a>) lists more than 60 such bugs that are
+fixed in DataFusion 56, along with the ones we are still working on. Thanks to
+<a href="https://github.com/haohuaijin">@haohuaijin</a>, <a href="https://github.com/adriangb">@adriangb</a>, <a href="https://github.com/AdamGS">@AdamGS</a>, <a href="https://github.com/matthewmturner">@matthewmturner</a>, <a href="https://github.com/viirya">@viirya</a>,
+<a href="https://github.com/mbutrovich">@mbutrovich</a>, and the many others who reported, fixed, and reviewed these
+issues.</p>
+<p><strong>More Robust Larger-Than-Memory Queries</strong>: Queries that spill to disk when
+memory runs out are more robust. Aggregations with very large groups (such as
+<code>array_agg</code> over a few keys) no longer fail after spilling (<a href="https://github.com/apache/datafusion/pull/25853">#25853</a>), spill
+files for string and dictionary data are smaller (<a href="https://github.com/apache/datafusion/pull/23565">#23565</a>, <a href="https://github.com/apache/datafusion/pull/27015">#27015</a>), and
+memory accounting is more accurate (<a href="https://github.com/apache/datafusion/pull/24744">#24744</a>, <a href="https://github.com/apache/datafusion/pull/25188">#25188</a>, <a href="https://github.com/apache/datafusion/pull/26074">#26074</a>). Thanks to
+<a href="https://github.com/andygrove">@andygrove</a>, <a href="https://github.com/cetra3">@cetra3</a>, <a href="https://github.com/brancz">@brancz</a>, and <a href="https://github.com/kosiew">@kosiew</a>.</p>
+<h2 id="upgrade-guide-and-changelog">Upgrade Guide and Changelog 📖<a class="headerlink" href="#upgrade-guide-and-changelog" title="Permanent link">¶</a></h2>
+<p>DataFusion 56 upgrades to <a href="https://arrow.apache.org/blog/2026/09/29/arrow-rs-60.0.0/">Arrow and Parquet 60</a> and
+<a href="https://github.com/apache/arrow-rs-object-store/releases/tag/v0.14.0"><code>object_store</code> 0.14</a>, and the minimum supported Rust
+version is now 1.95.0. Upgrading should be straightforward for most users. See
+the <a href="https://datafusion.apache.org/library-user-guide/upgrading/56.0.0.html">Upgrade Guide</a> for details and migration snippets, and the <a href="https://github.com/apache/datafusion/blob/branch-56/dev/changelog/56.0.0.md">changelog</a> for
+the full list of changes.</p>
+<h2 id="about-datafusion">About DataFusion<a class="headerlink" href="#about-datafusion" title="Permanent link">¶</a></h2>
+<p><a href="https://datafusion.apache.org/">Apache DataFusion</a> is an extensible query engine, written in <a href="https://www.rust-lang.org/">Rust</a>, that uses
+<a href="https://arrow.apache.org">Apache Arrow</a> as its in-memory format. DataFusion is used by developers to
+create new, fast, data-centric systems such as databases, dataframe libraries,
+and machine learning and streaming applications. While <a href="https://datafusion.apache.org/user-guide/introduction.html#project-goals">DataFusion's primary
+design goal</a> is to accelerate the creation of other data-centric systems, it
+provides a reasonable experience directly out of the box as a <a href="https://datafusion.apache.org/user-guide/dataframe.html">dataframe
+library</a>, <a href="https://datafusion.apache.org/python/">Python library</a>, and <a href="https://datafusion.apache.org/user-guide/cli/">command-line SQL tool</a>.</p>
+<p>DataFusion's core thesis is that, as a community, together we can build much
+more advanced technology than any of us as individuals or companies could build
+alone. Without DataFusion, highly performant vectorized query engines would
+remain the domain of a few large companies and world-class research
+institutions. With DataFusion, we can all build on top of a shared foundation
+and focus on what makes our projects unique.</p>
+<h2 id="how-to-get-involved">How to Get Involved<a class="headerlink" href="#how-to-get-involved" title="Permanent link">¶</a></h2>
+<p>DataFusion is not a project built or driven by a single person, company, or
+foundation. Rather, our community of users and contributors works together to
+build a shared technology that none of us could have built alone.</p>
+<p>If you are interested in joining us, we would love to have you. You can try out
+DataFusion on some of your own projects and let us know how it goes, contribute
+suggestions, documentation, bug reports, or a PR with documentation, tests, or
+code. <a href="https://datafusion.apache.org/contributor-guide/ai-policy.html#what-is-an-ai-dump-and-why-it-is-not-helpful">Please don't dump unreviewed AI output on us</a> 🙏. A list of open issues
+suitable for beginners is <a href="https://github.com/apache/datafusion/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22">here</a>, and you can find out how to reach us on the
+<a href="https://datafusion.apache.org/contributor-guide/communication.html">communication doc</a>.</p>
+<p>If you want to know what we are planning to work on next, or to suggest what you
+think is important, please join the <a href="https://github.com/apache/datafusion/issues/26684">2026 Q4 Roadmap discussion</a>.</p>
+
+<!--
+  Comments Section
+  Loaded only after explicit visitor consent to comply with ASF policy.
+-->
+
+<div>
+  <hr>
+  <h3 id="comments">Comments<a class="headerlink" href="#comments" title="Permanent link">&para;</a></h3>
+
+  <!-- Local loader script -->
+  <script src="/blog/js/giscus-consent.js" defer></script>
+
+  <!-- Consent UI -->
+  <div id="giscus-consent">
+    <p>
+        We use <a href="https://giscus.app/">Giscus</a> for comments, powered by GitHub Discussions.
+        To respect your privacy, Giscus and comments will load only if you click "Show Comments"
+    </p>
+
+    <div class="consent-actions">
+      <button id="giscus-load" type="button">Show Comments</button>
+      <button id="giscus-revoke" type="button" hidden>Hide Comments</button>
+    </div>
+
+    <noscript>JavaScript is required to load comments from Giscus.</noscript>
+  </div>
+
+  <!-- Container where Giscus will render -->
+  <div id="comment-thread"></div>
+</div>      </div>
+      <aside class="toc-container d-none d-md-block col-md-4 col-xl-3 ms-xl-2">
+        <div class="toc"><span class="toctitle">Contents</span><ul>
+<li><a href="#new-features">New Features ✨</a><ul>
+<li><a href="#asof-joins">ASOF Joins</a></li>
+<li><a href="#external-catalogs-in-sql">External Catalogs in SQL</a></li>
+<li><a href="#file-format-improvements">File Format Improvements</a></li>
+<li><a href="#more-sql-support">More SQL Support</a></li>
+<li><a href="#datafusion-cli-improvements">datafusion-cli Improvements</a></li>
+<li><a href="#versioned-documentation">Versioned Documentation</a></li>
+<li><a href="#improved-support-for-extension-types">Improved Support for Extension Types</a></li>
+</ul>
+</li>
+<li><a href="#ecosystem-highlights">Ecosystem Highlights 🌱</a><ul>
+<li><a href="#semi-structured-data-eg-json">Semi-Structured Data (e.g. JSON)</a></li>
+<li><a href="#geospatial-data">Geospatial Data</a></li>
+</ul>
+</li>
+<li><a href="#performance-improvements">Performance Improvements 🚀</a><ul>
+<li><a href="#faster-builds">Faster Builds</a></li>
+<li><a href="#faster-topk-and-limit-queries">Faster TopK and LIMIT Queries</a></li>
+<li><a href="#faster-joins">Faster Joins</a></li>
+<li><a href="#faster-aggregations-and-subqueries">Faster Aggregations and Subqueries</a></li>
+<li><a href="#faster-functions-and-expressions">Faster Functions and Expressions</a></li>
+</ul>
+</li>
+<li><a href="#stability-improvements">Stability Improvements 🛡️</a></li>
+<li><a href="#upgrade-guide-and-changelog">Upgrade Guide and Changelog 📖</a></li>
+<li><a href="#about-datafusion">About DataFusion</a></li>
+<li><a href="#how-to-get-involved">How to Get Involved</a></li>
+</ul>
+</div>
+      </aside>
+      <script src="/blog/js/toc-highlight.js" defer></script>
+    </div>
+  </div>
+</div>    
+    <!-- footer -->
+    <div class="row g-0">
+      <div class="col-12">
+        <p style="font-style: italic; font-size: 0.8rem; text-align: center;">
+          Copyright 2026, <a href="https://www.apache.org/">The Apache Software Foundation</a>, Licensed under the <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache License, Version 2.0</a>.<br/>
+          Apache&reg; and the Apache logo are trademarks of The Apache Software Foundation.
+        </p>
+        <p style="font-size: 0.8rem; text-align: center;">
+          <a href="https://www.apache.org/">Foundation</a> |
+          <a href="https://www.apache.org/events/current-event.html">Events</a> |
+          <a href="https://www.apache.org/licenses/">License</a> |
+          <a href="https://www.apache.org/security/">Security</a> |
+          <a href="https://www.apache.org/foundation/sponsorship.html">Sponsorship</a> |
+          <a href="https://www.apache.org/foundation/thanks.html">Thanks</a> |
+          <a href="https://privacy.apache.org/policies/privacy-policy-public.html">Privacy</a>
+        </p>
+      </div>
+    </div>
+    <script src="/blog/js/bootstrap.bundle.min.js"></script>  </main>
+  </body>
+</html>
