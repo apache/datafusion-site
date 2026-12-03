@@ -27,25 +27,38 @@ limitations under the License.
 
 [TOC]
 
+<style>
+.main-content code {
+    /* Keep SQL operators like <= visible as two characters when rendered. */
+    font-variant-ligatures: none;
+}
+</style>
+
 *[Vadim Lazuk](https://github.com/Inf1mum)*
 
 "The five best-selling products in each category" is a common analytics
-query: rank the rows within each group, keep only the top few per group, and
-discard the rest. In SQL this is usually written with a ranking window
-function and an outer filter:
+query. It ranks the rows within each group, keeping only the top five per group, and
+discards the rest. In SQL this is can be written using the `row_number` ranking window
+function and a filter:
 
 ```sql
 SELECT * FROM (
-    SELECT ROW_NUMBER() OVER (PARTITION BY category ORDER BY revenue DESC) AS rn, *
-    FROM sales
-) WHERE rn <= 5;
+  SELECT ROW_NUMBER() OVER ( -- 3. Output row number within partition
+     PARTITION BY category   -- 1. Partition (group) rows by `category`
+     ORDER BY revenue DESC   -- 2. Within each partition, order by `revenue`
+   ) AS rn, *
+  FROM sales
+) WHERE rn <= 5;               -- 4. Filter all but the top 5 rows in each
 ```
 
-The window expression means: divide the rows of `sales` into groups called
-partitions — one per distinct `category` — order the rows within each group
-by `revenue` descending, and number them 1, 2, 3, .... The outer
-`WHERE rn <= 5` discards every row whose number is greater than 5, leaving
-the five highest-revenue rows of each category. Here is one group
+Semantically, this query 
+1. Divides (`PARTITION BY`) the rows of `sales` into groups called
+   partitions — one per distinct `category`
+2. Orders the rows within each group  by `revenue` (`ORDER BY revenue DESC`)
+3. Adds the row number (`1`, `2`, `3`, ...) as a new column.
+4. Removes all rows where the row number is greater than `5` (`WHERE rn <= 5`)
+
+For example, here is one group
 (`category = 'books'`) with the rows the filter removes marked:
 
 ```text
