@@ -27,7 +27,7 @@ limitations under the License.
 
 [TOC]
 
-Apache DataFusion Comet tracks its performance with standard benchmarks such as TPC-H and TPC-DS. Alongside them, we keep testing Comet on real-world use cases. The first step was [nested TPC-H](https://datafusion.apache.org/blog/2026/10/25/comet-nested-tpch/), a TPC-H derived benchmark that brings in the nested data real workloads often have. This post looks at a real customer workload: Parquet compaction.
+Apache DataFusion Comet tracks its performance with standard benchmarks such as TPC-H and TPC-DS. Alongside them, we keep testing Comet on real-world use cases. The first step was [nested TPC-H](https://datafusion.apache.org/blog/2026/10/25/comet-nested-tpch/), a TPC-H derived benchmark that brings in the nested data real workloads often have. This post looks at a typical real world heavy IO bound workload: Parquet compaction.
 
 Compaction rewrites the many small files of a table partition as a few large ones. It runs in the background across many datasets of a data lake, and it is typically very expensive in terms of resources. For plain Parquet tables it is often a single line of Spark, and at its center is the round robin shuffle behind `repartition(n)`.
 
@@ -201,9 +201,9 @@ Groups as large as a batch would make every run a whole batch and the gather alm
 
 ## Benchmark setup
 
-- **Workload**: a real customer compaction job, `spark.read.parquet(inputPath).repartition(50).write.parquet(outputPath)`, over one daily partition.
+- **Workload**: a typical real world compaction job, `spark.read.parquet(inputPath).repartition(50).write.parquet(outputPath)`, over one daily partition.
 - **Data**: 1,200 Parquet files and 200 GB in total, with more than 200 columns nested up to seven levels deep. The job writes 50 Parquet files.
-- **Spark**: an internal fork of Spark 4.0. This is a real customer workload, so we tested it on the Spark fork it runs on in production.
+- **Spark**: an internal fork of Spark 4.0.
 - **Comet**: 1.3.0-SNAPSHOT, a development build ahead of the 1.3.0 release. Positional round robin itself has been available since [Comet 1.1.0](https://datafusion.apache.org/blog/2026/10/01/datafusion-comet-1.1.0/).
 - **Comet settings**: `spark.comet.shuffle.native.partitioning.roundrobin.enabled=true` in both Comet runs, plus `spark.comet.shuffle.native.partitioning.roundrobin.positional.enabled=true` in the positional run. Nothing else differs between the two Comet runs.
 - **Memory**: peak memory is the mean over all executors.
