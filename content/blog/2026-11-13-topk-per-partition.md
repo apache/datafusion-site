@@ -2,7 +2,7 @@
 layout: post
 title: Top N Per Group with PartitionedTopKExec in Apache DataFusion
 date: 2026-11-13
-author: Vadim Lazuk
+author: Vadim Lazuk, Andrew Lamb (InfluxData)
 categories: [performance]
 ---
 
