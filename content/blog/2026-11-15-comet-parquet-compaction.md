@@ -31,7 +31,7 @@ Apache DataFusion Comet tracks its performance with standard benchmarks such as 
 
 Compaction rewrites the many small files of a table partition as a few large ones. It runs in the background across many datasets of a data lake, and it is typically very expensive in terms of resources. For plain Parquet tables it is often a single line of Spark, and at its center is the round robin shuffle behind `repartition(n)`.
 
-On a table with more than 200 columns, nested up to seven levels deep, Comet compacted a 200 GB daily partition in 70 minutes, against 80 minutes for Spark. The bottleneck was the shuffle write, where Comet's round robin hashed every value of every row. With positional round robin, which places rows by their position and copies them in contiguous groups, Comet compacts the same partition in 28 minutes. That is 2.9x faster than Spark, with 6.4x less memory.
+On a table with about 200 columns, nested up to seven levels deep, Comet compacted a 200 GB daily partition in 70 minutes, against 80 minutes for Spark. The bottleneck was the shuffle write, where round robin in Comet's native shuffle hashed every value of every row. With positional round robin, which places rows by their position and copies them in contiguous groups, Comet compacts the same partition in 28 minutes. That is 2.9x faster than Spark.
 
 <img
 src="/blog/images/comet-parquet-compaction/results.svg"
@@ -65,7 +65,7 @@ The job runs as two stages with a shuffle between them:
 1. **Map stage.** Each task scans one split of the input, assigns every row to one of the 50 output partitions (round robin partitioning) and writes the rows to a local shuffle file, grouped by partition (shuffle write).
 2. **Reduce stage.** Each of the 50 tasks fetches its partition from every map task (shuffle read) and writes the rows as one Parquet file (Parquet write).
 
-Every byte of the partition crosses I/O four times. It is read from the input files, written to shuffle files, read back by the reducers and written to the output files.
+The data crosses I/O four times. It is read from the input files, written to shuffle files, read back by the reducers and written to the output files. The shuffle files can be several times larger than the Parquet input, since the shuffle format does not encode and compress data as well as Parquet does.
 
 <img
 src="/blog/images/comet-parquet-compaction/pipeline.svg"
@@ -74,13 +74,13 @@ class="img-fluid"
 alt="The compaction job in two stages. Map stage: Parquet scan, round robin partitioning that sends each row to one of 50 partitions, and shuffle write grouped by partition. Reduce stage with 50 tasks: shuffle read from every map task and Parquet write of one file per task. Input is 1,200 files and 200 GB, output is 50 files."
 />
 
-Comet runs the map stage natively. Its Parquet scan produces Arrow record batches, and its native shuffle writer partitions them, buffers them per partition, spills when memory runs short and writes each partition as compressed Arrow IPC blocks. All of it runs in Rust, without converting the batches to rows.
+Once round robin in the native shuffle is enabled, Comet runs the whole map stage in Rust. Its Parquet scan produces Arrow record batches, and its native shuffle writer partitions them, buffers them per partition, spills when memory runs short and writes each partition as compressed Arrow IPC blocks, without converting the batches to rows.
 
 ### Wide and deep data
 
 The input is one daily partition of a production event table, 1,200 Parquet files and 200 GB in total. The output is 50 files.
 
-The table is wide and deep. It has more than 200 columns, nested up to seven levels deep. Parquet stores each leaf field as its own column. Arrow gives each level of nesting its own array with its own validity bitmap, and each list adds an offsets buffer. Even a small nested column is several arrays:
+The table is wide and deep. It has about 200 columns, nested up to seven levels deep. Parquet stores each leaf field as its own column. Arrow gives each level of nesting its own array with its own validity bitmap, and each list adds an offsets buffer. Even a small nested column is several arrays:
 
 ```
 a: STRUCT<b: ARRAY<STRUCT<c: INT, d: STRING>>>
@@ -108,13 +108,13 @@ So by default (`spark.sql.execution.sortBeforeRepartition=true`), Spark first so
 
 ### Comet hashed every column
 
-Comet's native shuffle works on Arrow batches, and Arrow cannot reproduce the `UnsafeRow` sort order. When round robin came to the native shuffle in [#3076](https://github.com/apache/datafusion-comet/pull/3076), it was built as hash partitioning on every column instead. A row goes to `pmod(murmur3(row), numPartitions)` with Spark's seed of 42, the same as `df.repartition(n, df.columns.map(col): _*)`. [#3077](https://github.com/apache/datafusion-comet/pull/3077) extended Comet's murmur3 to structs, arrays and maps to make that possible.
+Comet's native shuffle works on Arrow batches, and Arrow cannot reproduce the `UnsafeRow` sort order. When round robin came to the native shuffle in [#3076](https://github.com/apache/datafusion-comet/pull/3076), it was built as hash partitioning on every column instead. A row goes to `pmod(murmur3(row), numPartitions)` with Spark's seed of 42, the same as `df.repartition(n, df.columns.map(col): _*)` for a schema without maps. [#3077](https://github.com/apache/datafusion-comet/pull/3077) extended Comet's murmur3 to structs, arrays and maps to make that possible.
 
 A hash depends only on a row's content, so a retried task places rows the same way in any order, with no sort. The approach gives up two things. Comet sends rows to different partitions than Spark would, and identical rows always land in the same partition, so data with many repeated rows ends up skewed. Because of the first, native round robin is off by default (`spark.comet.shuffle.native.partitioning.roundrobin.enabled`). Without it, Comet hands round robin to its JVM shuffle, which converts the batches to rows and back.
 
 ## Hashing made compaction slow
 
-Flat benchmarks never showed a problem, because hashing a flat row is cheap. In a job as I/O bound as compaction, the CPU work of the shuffle writer should not set the pace. On wide nested data like this table, it did. The map tasks that do Comet's shuffle write ran two to three times slower than Spark's ([#5397](https://github.com/apache/datafusion-comet/issues/5397)), and end to end, Comet took 70 minutes against Spark's 80, only 1.1x faster.
+The standard benchmarks never showed a problem, because none of their queries uses `repartition` or `rebalance`, so they never run a round robin shuffle. In a job as I/O bound as compaction, the CPU work of the shuffle writer should not set the pace. On wide nested data like this table, it did. The map tasks that do Comet's shuffle write ran two to three times slower than Spark's ([#5397](https://github.com/apache/datafusion-comet/issues/5397)), and end to end, Comet took 70 minutes against Spark's 80, only 1.1x faster.
 
 The time went into two passes over every value of every row:
 
@@ -129,7 +129,7 @@ None of that work is needed to deal rows evenly. The hash is there only so that 
 
 The first experiment kept the hash and made it cheaper. [#5450](https://github.com/apache/datafusion-comet/pull/5450) replaced murmur3 with XXH3 from the `xxhash-rust` crate for round robin. It turned out slower than murmur3.
 
-The review of #5450 explained why. On a wide nested schema, the time is not in the mixing function but in walking every leaf value. XXH3 is fastest on long byte strings, but called once per value on 4- and 8-byte primitives it takes its short-input path, which does more setup per call than murmur3's single round. And even a free hash would leave the per-row gather in place.
+The review of #5450 explained why. On a wide nested schema, the time is not in the mixing function but in walking every leaf value. XXH3 is fastest on long byte strings, but called once per value on 4- and 8-byte primitives it takes its short-input path, which does more setup per call than murmur3's one or two 4-byte rounds. And even a free hash would leave the per-row gather in place.
 
 The #6095 benchmark later confirmed this from another angle. Hashing only the first column (`spark.comet.shuffle.native.partitioning.roundrobin.maxHashColumns=1`) made placement 21x cheaper on the nested schema, but placement and gather together only 1.1x faster.
 
@@ -150,7 +150,7 @@ To cover the gap, #5449 added two defenses:
 - Declare the shuffle `INDETERMINATE` when its input is unordered, through Spark's `isOrderSensitive` mechanism, so that the scheduler reruns the whole stage instead of a single task.
 - Fail any retry of a task that uses batch placement, putting correctness ahead of availability.
 
-They cancel each other out. Every stage rerun is a new stage attempt, so every rerun task trips the failure check. An executor lost in the middle of the stage, a fetch failure after the stage finished or a speculative copy of a slow task would each fail the whole job. That is not a mode to turn on for a large cluster, which is where a faster shuffle matters most.
+They cancel each other out. Every stage rerun is a new stage attempt, so every rerun task trips the failure check. An executor lost in the middle of the stage or a fetch failure after the stage finished would each fail the whole job, and every speculative copy of a slow task would fail. That is not a mode to turn on for a large cluster, which is where a faster shuffle matters most.
 
 Balance depended on framing too. A map task that emits 8 batches into 200 partitions writes to only 8 of them. #5449 was closed in favor of the next approach.
 
@@ -178,14 +178,14 @@ alt="Where the 18 rows of one map task go, for three output partitions. Hashing 
 The figure follows one map task with 18 rows and three output partitions. Hashing scatters neighboring rows. Vectorized round robin keeps each batch together, so a retry that frames the rows as 4, 8 and 6 instead of 6, 6 and 6 moves rows 4 and 5. Positional round robin counts rows, so the retry places every row the same way.
 
 - **Rows, not batches.** A group that one batch leaves part-way through is finished by the next. Placement depends on row order alone, not on how the rows are framed or when the writer spills. Tests feed the same 1,000 rows through five different framings, and through forced spills, and check that every row lands in the same partition.
-- **Group size.** By default `groupRows` is `clamp(batchSize / numPartitions, 64, batchSize)`, which is 163 rows for 8,192-row batches into 50 partitions. Each task then cycles through all the partitions about once per batch, and within one task no two partitions differ by more than `groupRows` rows. The 64-row floor keeps runs from getting too short when there are many partitions, at the cost that a task then needs several batches to cycle through them all. The driver resolves the group size and stores it with the shuffle dependency, so a task that reruns after `spark.comet.batchSize` changes still uses the original size.
+- **Group size.** By default `groupRows` is `clamp(batchSize / numPartitions, 64, batchSize)`, which is 163 rows for 8,192-row batches into 50 partitions. Each task then cycles through all the partitions about once per batch, and within one task no two partitions differ by more than `groupRows` rows. The 64-row floor keeps runs from getting too short when there are many partitions, at the cost that a task then needs several batches to cycle through them all. With few rows per task, some partitions can then stay empty. Ten map tasks of one 8,192-row batch each into 1,000 partitions leave 311 of them empty. The driver resolves the group size and stores it with the shuffle dependency, so a task that reruns after `spark.comet.batchSize` changes still uses the original size.
 - **Start partition.** `start` is `XORShiftRandom(mapPartitionId).nextInt(numPartitions) + 1`, the start Spark uses. A task walks consecutive partitions from its start, so the starts of different tasks must be spread out, not just distinct. With adjacent starts, ten map tasks of 5,000 rows into 200 partitions, at a group of 64, would leave 112 partitions empty. With Spark's scrambled starts, none are empty. Spark scrambles its start for the same reason ([SPARK-21782](https://issues.apache.org/jira/browse/SPARK-21782)).
 
 With `groupRows = 1`, this is exactly Spark's round robin with `sortBeforeRepartition` turned off.
 
 ### Retry safety comes from the plan
 
-Nothing sorts, so a retried task must see the same rows in the same order. Comet checks this in the plan instead of assuming it. Positional placement is used only when the shuffle writer reads from a native Parquet scan, through nothing but projections and filters whose expressions are all deterministic. A native scan replays its rows in order because its file splits are fixed on the driver. Every other plan keeps hash placement. That includes any aggregate, sort or join under the shuffle, since an operator that spills can emit its rows in a different order on a retry, and any nondeterministic expression, such as `rand()` or a UDF marked `asNondeterministic`.
+Nothing sorts, so a retried task must see the same rows in the same order. Comet checks this in the plan instead of assuming it. Positional placement is used only when the shuffle writer reads from a native Parquet scan, through nothing but projections and filters whose expressions are all deterministic. A native scan replays its rows in order because its file splits are fixed on the driver. Only the DataSource V1 Parquet scan qualifies for now. The native Iceberg scan keeps hash placement. Every other plan keeps hash placement. That includes any aggregate, sort or join under the shuffle, since an operator that spills can emit its rows in a different order on a retry, and any nondeterministic expression, such as `rand()` or a UDF marked `asNondeterministic`.
 
 Within that gate, a retried task reproduces its placement exactly, so Spark's usual recovery works unchanged. Task retries, lost executors, fetch failures and speculative tasks need no special handling, and nothing fails the job on a retry. As a second line of defense, `CometNativeShuffleInputRDD` reports itself `INDETERMINATE` over an unordered parent, which only matters if the gate is widened later. Positional placement is not used with the Celeborn shuffle manager yet.
 
@@ -193,16 +193,16 @@ Review found two holes before merge, each with a reproduction. A projection with
 
 ### Copying runs instead of rows
 
-Keeping neighboring rows together also removes most of the gather. The writer records `(batch, start, len)` runs instead of one `(batch, row)` pair per row, and builds each output batch by slicing and concatenating runs. That is one bulk copy per buffer per run, instead of a walk through every column for every row. A run that covers a whole buffered batch passes through without a copy. Arrow's IPC writer writes only the visible window of a sliced array for every type except `Utf8View` and `BinaryView`, which it writes with their shared data buffers in full, so a schema with a view type falls back to hash placement.
+Keeping neighboring rows together also removes most of the gather. The writer records `(batch, start, len)` runs instead of one `(batch, row)` pair per row, and builds each output batch by slicing and concatenating runs. That is one bulk copy per buffer per run, instead of a walk through every column for every row. A run that covers a whole, full-size buffered batch passes through without a copy. For the types that can reach the shuffle, Arrow's IPC writer writes only the visible window of a sliced array, except for `Utf8View` and `BinaryView`, which it writes with their shared data buffers in full. A schema with a view type therefore falls back to hash placement.
 
-In the #6095 microbenchmark, positional placement is 124x cheaper than hashing on the nested schema (157 µs against 19.3 ms), and placement and gather together are 5.2x faster (20.4 ms against 105.7 ms). Much of that gain comes from the run representation rather than the placement key. Even the placement step alone is faster than vectorized round robin's, 62x against 47x to 49x over hashing on the nested schema, because the vectorized writer still appended one index per row.
+In the #6095 microbenchmark, positional placement is 124x cheaper than hashing on the nested schema (157 µs against 19.3 ms), and placement and gather together are 5.2x faster (20.4 ms against 105.7 ms). Much of that gain comes from the run representation rather than the placement key. Measured against a common baseline in a separate run, the placement step alone is 62x faster than hashing on the nested schema, against 47x to 49x for vectorized round robin, because the vectorized writer still appended one index per row.
 
 Groups as large as a batch would make every run a whole batch and the gather almost free, 549x faster than hashing in the same benchmark. They are not the default, because the benchmark runs a single map task and hides what happens across tasks. A reducer receives groups from every map task, and the stage is only balanced when each task emits many more groups than there are partitions. In a simulation of 50 map tasks of a million rows each into 200 partitions, batch-sized groups gave the largest partition 1.57 times as many rows as the smallest, against 1.00 for the default. For 10 tasks of 500,000 rows, the ratio was 6.0 against 1.01. Larger groups remain available through `spark.comet.shuffle.native.partitioning.roundrobin.positional.groupRows`.
 
 ## Benchmark setup
 
 - **Workload**: a typical real world compaction job, `spark.read.parquet(inputPath).repartition(50).write.parquet(outputPath)`, over one daily partition.
-- **Data**: 1,200 Parquet files and 200 GB in total, with more than 200 columns nested up to seven levels deep. The job writes 50 Parquet files.
+- **Data**: 1,200 Parquet files and 200 GB in total, with about 200 columns nested up to seven levels deep. The job writes 50 Parquet files.
 - **Spark**: an internal fork of Spark 4.0.
 - **Comet**: 1.3.0-SNAPSHOT, a development build ahead of the 1.3.0 release. Positional round robin itself has been available since [Comet 1.1.0](https://datafusion.apache.org/blog/2026/10/01/datafusion-comet-1.1.0/).
 - **Comet settings**: `spark.comet.shuffle.native.partitioning.roundrobin.enabled=true` in both Comet runs, plus `spark.comet.shuffle.native.partitioning.roundrobin.positional.enabled=true` in the positional run. Nothing else differs between the two Comet runs.
@@ -217,7 +217,7 @@ Groups as large as a batch would make every run a whole batch and the gather alm
 | Comet, positional round robin | **28 min (2.9x)** | **120 GB (6.4x less)** |
 
 - Positional round robin cut Comet's time from 70 to 28 minutes, 2.5x on its own, since it is the only setting that differs between the two Comet runs.
-- Both Comet runs use about a sixth of Spark's memory. We have not profiled where Spark's memory goes, but its sort before the round robin is the likely cause of most of it.
+- Both Comet runs use about a sixth of Spark's memory. We have not profiled where Spark's memory goes. Its sort before the round robin fills execution memory up to its limit before it spills, so it can push Spark's peak toward its configured memory, but we have not measured how much of the gap it explains.
 
 ## Trying it
 
@@ -247,7 +247,7 @@ Positional placement applies when the round robin shuffle reads from a native Pa
 
 ## Get involved
 
-Thanks to [@andygrove] for native round robin and positional round robin, to [@comphead] for the experiments in #5449 and #5450, and to [@sunchao] and [@mbutrovich] for the reviews that shaped its retry safety and defaults.
+Thanks to [@andygrove] for native and positional round robin, to [@comphead] for driving the efforts and experiments in #5449 and #5450, to [@sunchao] for the idea of placing fixed-size groups of rows, and to [@sunchao] and [@mbutrovich] for the reviews that shaped its retry safety and defaults.
 
 Issues, pull requests and results from other nested workloads are welcome. See the [Comet contributor guide](https://datafusion.apache.org/comet/contributor-guide/index.html).
 
