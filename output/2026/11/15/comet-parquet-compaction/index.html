@@ -1,0 +1,353 @@
+<!doctype html>
+<html class="no-js" lang="en" dir="ltr">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="x-ua-compatible" content="ie=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Round Robin Without the Hash: Faster Parquet Compaction in Apache DataFusion Comet - Apache DataFusion Blog</title>
+<link href="/blog/favicon.ico" rel="icon" type="image/x-icon">
+<link href="/blog/favicon.ico" rel="shortcut icon" type="image/x-icon">
+<link href="/blog/css/bootstrap.min.css" rel="stylesheet">
+<link href="/blog/css/fontawesome.all.min.css" rel="stylesheet">
+<link href="/blog/css/headerlink.css" rel="stylesheet">
+<link href="/blog/highlight/default.min.css" rel="stylesheet">
+<link href="/blog/css/app.css" rel="stylesheet">
+<link href="/blog/css/dark-mode.css" rel="stylesheet">
+<script src="/blog/js/dark-mode.js"></script>
+<script src="/blog/highlight/highlight.js"></script>
+<script>hljs.highlightAll();</script>  </head>
+  <body class="d-flex flex-column h-100">
+  <main class="flex-shrink-0">
+<!-- nav bar -->
+<nav class="navbar navbar-expand-lg navbar-dark bg-dark sticky-top" aria-label="Fifth navbar example">
+    <div class="container-fluid navbar-content">
+        <a class="navbar-brand" href="/blog/"><img src="/blog/images/logo_original4x.png" style="height: 32px;"/> Apache DataFusion Blog</a>
+        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarADP" aria-controls="navbarADP" aria-expanded="false" aria-label="Toggle navigation">
+            <span class="navbar-toggler-icon"></span>
+        </button>
+
+        <div class="collapse navbar-collapse" id="navbarADP">
+            <ul class="navbar-nav me-auto mb-2 mb-lg-0">
+                <li class="nav-item">
+                    <a class="nav-link" href="/blog/about.html">About</a>
+                </li>
+                <li class="nav-item">
+                    <a class="nav-link" href="/blog/feed.xml">RSS</a>
+                </li>
+            </ul>
+            <button id="dark-mode-toggle" type="button" class="dark-mode-toggle" aria-label="Toggle dark mode" aria-pressed="false" title="Toggle dark mode">
+                <span class="sun-icon" aria-hidden="true">☀</span>
+                <span class="moon-icon" aria-hidden="true">☾</span>
+            </button>
+        </div>
+    </div>
+</nav>    
+<!-- article contents -->
+<div id="contents">
+  <div class="bg-white p-4 p-md-5 rounded">
+    <div class="row justify-content-center">
+      <div class="col-12 col-md-8 main-content">
+        <h1>
+          Round Robin Without the Hash: Faster Parquet Compaction in Apache DataFusion Comet
+        </h1>
+        <p><i>Posted on: Sun 15 November 2026 by pmc</i></p>
+
+        <aside class="toc-container d-md-none mb-2">
+          <div class="toc"><span class="toctitle">Contents</span><ul>
+<li><a href="#what-compaction-does">What compaction does</a><ul>
+<li><a href="#how-the-job-runs">How the job runs</a></li>
+<li><a href="#wide-and-deep-data">Wide and deep data</a></li>
+</ul>
+</li>
+<li><a href="#round-robin-in-spark-and-in-comet">Round robin in Spark and in Comet</a><ul>
+<li><a href="#spark-deals-rows-by-position">Spark deals rows by position</a></li>
+<li><a href="#comet-hashed-every-column">Comet hashed every column</a></li>
+</ul>
+</li>
+<li><a href="#hashing-made-compaction-slow">Hashing made compaction slow</a></li>
+<li><a href="#attempt-1-a-faster-hash">Attempt 1: a faster hash</a></li>
+<li><a href="#attempt-2-vectorized-round-robin">Attempt 2: vectorized round robin</a><ul>
+<li><a href="#the-catch-task-and-executor-restarts">The catch: task and executor restarts</a></li>
+</ul>
+</li>
+<li><a href="#positional-round-robin">Positional round robin</a><ul>
+<li><a href="#placement">Placement</a></li>
+<li><a href="#retry-safety-comes-from-the-plan">Retry safety comes from the plan</a></li>
+<li><a href="#copying-runs-instead-of-rows">Copying runs instead of rows</a></li>
+</ul>
+</li>
+<li><a href="#benchmark-setup">Benchmark setup</a></li>
+<li><a href="#results">Results</a></li>
+<li><a href="#trying-it">Trying it</a></li>
+<li><a href="#whats-next">What's next</a></li>
+<li><a href="#pull-requests-and-issues">Pull requests and issues</a></li>
+<li><a href="#get-involved">Get involved</a></li>
+</ul>
+</div>
+        </aside>
+
+        <!--
+{% comment %}
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements.  See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to you under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License.  You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+{% endcomment %}
+-->
+
+<p>Apache DataFusion Comet tracks its performance with standard benchmarks such as TPC-H and TPC-DS. Alongside them, we keep testing Comet on real-world use cases. The first step was <a href="https://datafusion.apache.org/blog/2026/10/25/comet-nested-tpch/">nested TPC-H</a>, a TPC-H derived benchmark that brings in the nested data real workloads often have. This post looks at a typical real world heavy IO bound workload: Parquet compaction.</p>
+<p>Compaction rewrites the many small files of a table partition as a few large ones. It runs in the background across many datasets of a data lake, and it is typically very expensive in terms of resources. For plain Parquet tables it is often a single line of Spark, and at its center is the round robin shuffle behind <code>repartition(n)</code>.</p>
+<p>On a table with about 200 columns, nested up to seven levels deep, Comet compacted a 200 GB daily partition in 70 minutes, against 80 minutes for Spark. The bottleneck was the shuffle write, where round robin in Comet's native shuffle hashed every value of every row. With positional round robin, which places rows by their position and copies them in contiguous groups, Comet compacts the same partition in 28 minutes. That is 2.9x faster than Spark.</p>
+<p><img alt="Compaction of a 200 GB partition. Execution time: Spark 4.0 80 minutes, Comet with hash round robin 70 minutes, Comet with positional round robin 28 minutes. Peak memory: 770 GB, 130 GB and 120 GB." class="img-fluid" src="/blog/images/comet-parquet-compaction/results.svg" width="100%"/></p>
+<p>This post explains how compaction runs, why hashing was slow on nested data, and the three approaches we tried: a faster hash, a vectorized round robin that was fast but not safe when tasks are retried, and the positional round robin that Comet has offered since 1.1.0.</p>
+<h2 id="what-compaction-does">What compaction does<a class="headerlink" href="#what-compaction-does" title="Permanent link">¶</a></h2>
+<p>Small files are a side effect of how data lands in a data lake. Streaming jobs commit every few minutes, many writers each add files to the same partition, and late data arrives in small batches. Every file costs a reader a file open, a footer read and at least one request to object storage, and small files hold small row groups that encode and compress less well. A day of data is slower to read from a thousand small files than from a few dozen large ones.</p>
+<p>Compaction rewrites a partition's small files as a few large ones. It is heavily I/O bound, because it reads and rewrites all of the data it touches. It usually runs on a schedule, so any saving repeats for every dataset and every partition it runs on.</p>
+<p>Table formats such as Apache Iceberg and Delta Lake have their own procedures for compaction. For a plain directory of Parquet files, a common way is a short Spark job:</p>
+<pre><code class="language-scala">spark.read.parquet(inputPath)
+  .repartition(50)
+  .write.parquet(outputPath)
+</code></pre>
+<p><code>repartition(50)</code> with no columns asks Spark for round robin partitioning. Rows are dealt evenly to 50 partitions regardless of their content, and each partition is written as one file, so the output files come out about the same size. <code>coalesce(50)</code> would skip the shuffle, but it also limits the scan to 50 tasks, and because it merges whole input splits, the output sizes follow the input.</p>
+<h3 id="how-the-job-runs">How the job runs<a class="headerlink" href="#how-the-job-runs" title="Permanent link">¶</a></h3>
+<p>The job runs as two stages with a shuffle between them:</p>
+<ol>
+<li><strong>Map stage.</strong> Each task scans one split of the input, assigns every row to one of the 50 output partitions (round robin partitioning) and writes the rows to a local shuffle file, grouped by partition (shuffle write).</li>
+<li><strong>Reduce stage.</strong> Each of the 50 tasks fetches its partition from every map task (shuffle read) and writes the rows as one Parquet file (Parquet write).</li>
+</ol>
+<p>The data crosses I/O four times. It is read from the input files, written to shuffle files, read back by the reducers and written to the output files. The shuffle files can be several times larger than the Parquet input, since the shuffle format does not encode and compress data as well as Parquet does.</p>
+<p><img alt="The compaction job in two stages. Map stage: Parquet scan, round robin partitioning that sends each row to one of 50 partitions, and shuffle write grouped by partition. Reduce stage with 50 tasks: shuffle read from every map task and Parquet write of one file per task. Input is 1,200 files and 200 GB, output is 50 files." class="img-fluid" src="/blog/images/comet-parquet-compaction/pipeline.svg" width="100%"/></p>
+<p>Once round robin in the native shuffle is enabled, Comet runs the whole map stage in Rust. Its Parquet scan produces Arrow record batches, and its native shuffle writer partitions them, buffers them per partition, spills when memory runs short and writes each partition as compressed Arrow IPC blocks, without converting the batches to rows.</p>
+<h3 id="wide-and-deep-data">Wide and deep data<a class="headerlink" href="#wide-and-deep-data" title="Permanent link">¶</a></h3>
+<p>The input is one daily partition of a production event table, 1,200 Parquet files and 200 GB in total. The output is 50 files.</p>
+<p>The table is wide and deep. It has about 200 columns, nested up to seven levels deep. Parquet stores each leaf field as its own column. Arrow gives each level of nesting its own array with its own validity bitmap, and each list adds an offsets buffer. Even a small nested column is several arrays:</p>
+<pre><code>a: STRUCT&lt;b: ARRAY&lt;STRUCT&lt;c: INT, d: STRING&gt;&gt;&gt;
+
+a          struct   validity
+a.b        list     validity, offsets
+a.b[]      struct   validity
+a.b[].c    int32    validity, values
+a.b[].d    utf8     validity, offsets, values
+</code></pre>
+<p>That is five arrays and nine buffers for two leaf values. One row of the compaction table is spread over hundreds of arrays like these. Work that handles one row at a time, such as hashing a row or copying it into another batch, visits every one of them for every row. Work that handles a range of rows visits each array once per range.</p>
+<p>Flat benchmarks such as TPC-H have no data like this. Nested TPC-H wraps its columns in a single <code>array&lt;struct&gt;</code>, while this table nests seven levels deep.</p>
+<h2 id="round-robin-in-spark-and-in-comet">Round robin in Spark and in Comet<a class="headerlink" href="#round-robin-in-spark-and-in-comet" title="Permanent link">¶</a></h2>
+<h3 id="spark-deals-rows-by-position">Spark deals rows by position<a class="headerlink" href="#spark-deals-rows-by-position" title="Permanent link">¶</a></h3>
+<p>Spark's round robin deals rows like cards. Each map task starts at a pseudo-random partition, <code>new XORShiftRandom(partitionId).nextInt(numPartitions)</code>, and sends each row to the next partition in turn. Placement depends only on a row's position in the task's input, so it is cheap and as even as it can be.</p>
+<p>Positions are fragile when tasks fail. If a map task is retried after some reducers have already fetched its output, the retry has to send every row to the same partition as the first attempt. Otherwise the reducers that fetched from the first attempt and the reducers that fetch from the retry see two different splits of the same rows, and the job silently loses some rows and duplicates others (<a href="https://issues.apache.org/jira/browse/SPARK-23207">SPARK-23207</a>). A retry does not always see its rows in the same order. Rows that come out of another shuffle, for example, arrive in whatever order their blocks were fetched.</p>
+<p>So by default (<code>spark.sql.execution.sortBeforeRepartition=true</code>), Spark first sorts each map partition by the binary form of its rows, <code>UnsafeRow</code>. Placement then depends only on which rows a task has, not on their order. The cost is a full sort of every map partition, which spills to disk when it does not fit in memory.</p>
+<h3 id="comet-hashed-every-column">Comet hashed every column<a class="headerlink" href="#comet-hashed-every-column" title="Permanent link">¶</a></h3>
+<p>Comet's native shuffle works on Arrow batches, and Arrow cannot reproduce the <code>UnsafeRow</code> sort order. When round robin came to the native shuffle in <a href="https://github.com/apache/datafusion-comet/pull/3076">#3076</a>, it was built as hash partitioning on every column instead. A row goes to <code>pmod(murmur3(row), numPartitions)</code> with Spark's seed of 42, the same as <code>df.repartition(n, df.columns.map(col): _*)</code> for a schema without maps. <a href="https://github.com/apache/datafusion-comet/pull/3077">#3077</a> extended Comet's murmur3 to structs, arrays and maps to make that possible.</p>
+<p>A hash depends only on a row's content, so a retried task places rows the same way in any order, with no sort. The approach gives up two things. Comet sends rows to different partitions than Spark would, and identical rows always land in the same partition, so data with many repeated rows ends up skewed. Because of the first, native round robin is off by default (<code>spark.comet.shuffle.native.partitioning.roundrobin.enabled</code>). Without it, Comet hands round robin to its JVM shuffle, which converts the batches to rows and back.</p>
+<h2 id="hashing-made-compaction-slow">Hashing made compaction slow<a class="headerlink" href="#hashing-made-compaction-slow" title="Permanent link">¶</a></h2>
+<p>The standard benchmarks never showed a problem, because none of their queries uses <code>repartition</code> or <code>rebalance</code>, so they never run a round robin shuffle. In a job as I/O bound as compaction, the CPU work of the shuffle writer should not set the pace. On wide nested data like this table, it did. The map tasks that do Comet's shuffle write ran two to three times slower than Spark's (<a href="https://github.com/apache/datafusion-comet/issues/5397">#5397</a>), and end to end, Comet took 70 minutes against Spark's 80, only 1.1x faster.</p>
+<p>The time went into two passes over every value of every row:</p>
+<ol>
+<li><strong>Hash.</strong> <code>create_murmur3_hashes</code> visits every leaf value of every row. For each array it dispatches on the data type, recurses into every struct field and list element, and checks validity at every level.</li>
+<li><strong>Gather.</strong> Hashing scatters neighboring rows across all partitions. The writer keeps one <code>(batch, row)</code> index per row and builds each partition's output with <code>interleave_record_batch</code>, a per-row gather that walks every column and nested child a second time.</li>
+</ol>
+<p>A microbenchmark added later in <a href="https://github.com/apache/datafusion-comet/pull/6095">#6095</a> puts numbers on both passes. It places 8 batches of 8,192 rows into 50 partitions, on a schema of 40 struct columns with 120 leaf arrays. Hashing took 19 ms and the gather another 86 ms. The benchmark leaves out encoding, compression and I/O, so it shows where the writer spends its time, not how long a whole shuffle takes.</p>
+<p>None of that work is needed to deal rows evenly. The hash is there only so that a retried task places rows the same way, and every attempt to replace it had to keep that property.</p>
+<h2 id="attempt-1-a-faster-hash">Attempt 1: a faster hash<a class="headerlink" href="#attempt-1-a-faster-hash" title="Permanent link">¶</a></h2>
+<p>The first experiment kept the hash and made it cheaper. <a href="https://github.com/apache/datafusion-comet/pull/5450">#5450</a> replaced murmur3 with XXH3 from the <code>xxhash-rust</code> crate for round robin. It turned out slower than murmur3.</p>
+<p>The review of #5450 explained why. On a wide nested schema, the time is not in the mixing function but in walking every leaf value. XXH3 is fastest on long byte strings, but called once per value on 4- and 8-byte primitives it takes its short-input path, which does more setup per call than murmur3's one or two 4-byte rounds. And even a free hash would leave the per-row gather in place.</p>
+<p>The #6095 benchmark later confirmed this from another angle. Hashing only the first column (<code>spark.comet.shuffle.native.partitioning.roundrobin.maxHashColumns=1</code>) made placement 21x cheaper on the nested schema, but placement and gather together only 1.1x faster.</p>
+<p>A faster hash had no other use either. Hash partitioning for joins and aggregations cannot change its function. One side of a join can be shuffled by Comet and the other by Spark, and both must agree on murmur3 with seed 42, or the join silently drops rows. #5450 was closed.</p>
+<h2 id="attempt-2-vectorized-round-robin">Attempt 2: vectorized round robin<a class="headerlink" href="#attempt-2-vectorized-round-robin" title="Permanent link">¶</a></h2>
+<p>If placement does not need a row's content, the cheapest key is the batch. <a href="https://github.com/apache/datafusion-comet/pull/5449">#5449</a> sent each Arrow batch whole to the next partition, <code>(mapPartitionId + batchSequence) % numPartitions</code>. There was no hash, and when a partition's output was exactly one buffered batch, the writer passed it through without copying.</p>
+<p>The numbers were good. In a microbenchmark of 8 batches of 8,192 rows into 50 partitions, the partitioning step went from 12.8 ms to 0.27 ms on a nested schema, 47 to 49 times faster, and got 11 to 22 times faster on a flat one. On the cluster, a round robin repartition of a different dataset went from 21 to 10 minutes.</p>
+<h3 id="the-catch-task-and-executor-restarts">The catch: task and executor restarts<a class="headerlink" href="#the-catch-task-and-executor-restarts" title="Permanent link">¶</a></h3>
+<p>Batch placement depends on how rows are framed into batches, and no Spark contract covers framing. Spark's <code>DeterministicLevel.DETERMINATE</code> promises the same rows in the same order on a retry, and says nothing about batch boundaries. Two attempts can see the same rows in the same order and still frame them as <code>[a, b] [c, d]</code> and <code>[a] [b, c, d]</code>, for example when an operator below the shuffle spills at a different point under different memory pressure. The two framings send row <code>b</code> to different partitions, and SPARK-23207 is back.</p>
+<p>To cover the gap, #5449 added two defenses:</p>
+<ul>
+<li>Declare the shuffle <code>INDETERMINATE</code> when its input is unordered, through Spark's <code>isOrderSensitive</code> mechanism, so that the scheduler reruns the whole stage instead of a single task.</li>
+<li>Fail any retry of a task that uses batch placement, putting correctness ahead of availability.</li>
+</ul>
+<p>They cancel each other out. Every stage rerun is a new stage attempt, so every rerun task trips the failure check. An executor lost in the middle of the stage or a fetch failure after the stage finished would each fail the whole job, and every speculative copy of a slow task would fail. That is not a mode to turn on for a large cluster, which is where a faster shuffle matters most.</p>
+<p>Balance depended on framing too. A map task that emits 8 batches into 200 partitions writes to only 8 of them. #5449 was closed in favor of the next approach.</p>
+<h2 id="positional-round-robin">Positional round robin<a class="headerlink" href="#positional-round-robin" title="Permanent link">¶</a></h2>
+<p><a href="https://github.com/apache/datafusion-comet/pull/6095">#6095</a> keeps positional placement with three changes. It counts rows instead of batches, it uses positions only where the query plan shows that a retry replays its rows in the same order, and it copies contiguous runs of rows instead of single rows.</p>
+<h3 id="placement">Placement<a class="headerlink" href="#placement" title="Permanent link">¶</a></h3>
+<p>Each map task numbers its rows from 0, counting across batch boundaries, and sends row <code>i</code> to partition</p>
+<pre><code>(start + i / groupRows) % numPartitions
+</code></pre>
+<p>Consecutive rows go to the same partition in groups of <code>groupRows</code>, and the groups go to the partitions in turn.</p>
+<p><img alt="Where the 18 rows of one map task go, for three output partitions. Hashing every column scatters neighboring rows and places them the same way on a retry. Vectorized round robin sends each batch whole to the next partition, so a retry with batches of 4, 8 and 6 rows instead of 6, 6 and 6 moves rows 4 and 5. Positional round robin sends groups of four consecutive rows to the partitions in turn and places every row the same way on the retry." class="img-fluid" src="/blog/images/comet-parquet-compaction/placement.svg" width="100%"/></p>
+<p>The figure follows one map task with 18 rows and three output partitions. Hashing scatters neighboring rows. Vectorized round robin keeps each batch together, so a retry that frames the rows as 4, 8 and 6 instead of 6, 6 and 6 moves rows 4 and 5. Positional round robin counts rows, so the retry places every row the same way.</p>
+<ul>
+<li><strong>Rows, not batches.</strong> A group that one batch leaves part-way through is finished by the next. Placement depends on row order alone, not on how the rows are framed or when the writer spills. Tests feed the same 1,000 rows through five different framings, and through forced spills, and check that every row lands in the same partition.</li>
+<li><strong>Group size.</strong> By default <code>groupRows</code> is <code>clamp(batchSize / numPartitions, 64, batchSize)</code>, which is 163 rows for 8,192-row batches into 50 partitions. Each task then cycles through all the partitions about once per batch, and within one task no two partitions differ by more than <code>groupRows</code> rows. The 64-row floor keeps runs from getting too short when there are many partitions, at the cost that a task then needs several batches to cycle through them all. With few rows per task, some partitions can then stay empty. Ten map tasks of one 8,192-row batch each into 1,000 partitions leave 311 of them empty. The driver resolves the group size and stores it with the shuffle dependency, so a task that reruns after <code>spark.comet.batchSize</code> changes still uses the original size.</li>
+<li><strong>Start partition.</strong> <code>start</code> is <code>XORShiftRandom(mapPartitionId).nextInt(numPartitions) + 1</code>, the start Spark uses. A task walks consecutive partitions from its start, so the starts of different tasks must be spread out, not just distinct. With adjacent starts, ten map tasks of 5,000 rows into 200 partitions, at a group of 64, would leave 112 partitions empty. With Spark's scrambled starts, none are empty. Spark scrambles its start for the same reason (<a href="https://issues.apache.org/jira/browse/SPARK-21782">SPARK-21782</a>).</li>
+</ul>
+<p>With <code>groupRows = 1</code>, this is exactly Spark's round robin with <code>sortBeforeRepartition</code> turned off.</p>
+<h3 id="retry-safety-comes-from-the-plan">Retry safety comes from the plan<a class="headerlink" href="#retry-safety-comes-from-the-plan" title="Permanent link">¶</a></h3>
+<p>Nothing sorts, so a retried task must see the same rows in the same order. Comet checks this in the plan instead of assuming it. Positional placement is used only when the shuffle writer reads from a native Parquet scan, through nothing but projections and filters whose expressions are all deterministic. A native scan replays its rows in order because its file splits are fixed on the driver. Only the DataSource V1 Parquet scan qualifies for now. The native Iceberg scan keeps hash placement. Every other plan keeps hash placement. That includes any aggregate, sort or join under the shuffle, since an operator that spills can emit its rows in a different order on a retry, and any nondeterministic expression, such as <code>rand()</code> or a UDF marked <code>asNondeterministic</code>.</p>
+<p>Within that gate, a retried task reproduces its placement exactly, so Spark's usual recovery works unchanged. Task retries, lost executors, fetch failures and speculative tasks need no special handling, and nothing fails the job on a retry. As a second line of defense, <code>CometNativeShuffleInputRDD</code> reports itself <code>INDETERMINATE</code> over an unordered parent, which only matters if the gate is widened later. Positional placement is not used with the Celeborn shuffle manager yet.</p>
+<p>Review found two holes before merge, each with a reproduction. A projection with a UDF marked <code>asNondeterministic</code> passed the allowlist, and a UDF that swapped two groups of 64 rows between attempts lost 64 values and duplicated 64 others. The group size was first derived on the executor, so changing <code>spark.comet.batchSize</code> between attempts duplicated and lost 1,024 of 16,384 values. Both were fixed before merge, and both cases are now tests.</p>
+<h3 id="copying-runs-instead-of-rows">Copying runs instead of rows<a class="headerlink" href="#copying-runs-instead-of-rows" title="Permanent link">¶</a></h3>
+<p>Keeping neighboring rows together also removes most of the gather. The writer records <code>(batch, start, len)</code> runs instead of one <code>(batch, row)</code> pair per row, and builds each output batch by slicing and concatenating runs. That is one bulk copy per buffer per run, instead of a walk through every column for every row. A run that covers a whole, full-size buffered batch passes through without a copy. For the types that can reach the shuffle, Arrow's IPC writer writes only the visible window of a sliced array, except for <code>Utf8View</code> and <code>BinaryView</code>, which it writes with their shared data buffers in full. A schema with a view type therefore falls back to hash placement.</p>
+<p>In the #6095 microbenchmark, positional placement is 124x cheaper than hashing on the nested schema (157 µs against 19.3 ms), and placement and gather together are 5.2x faster (20.4 ms against 105.7 ms). Much of that gain comes from the run representation rather than the placement key. Measured against a common baseline in a separate run, the placement step alone is 62x faster than hashing on the nested schema, against 47x to 49x for vectorized round robin, because the vectorized writer still appended one index per row.</p>
+<p>Groups as large as a batch would make every run a whole batch and the gather almost free, 549x faster than hashing in the same benchmark. They are not the default, because the benchmark runs a single map task and hides what happens across tasks. A reducer receives groups from every map task, and the stage is only balanced when each task emits many more groups than there are partitions. In a simulation of 50 map tasks of a million rows each into 200 partitions, batch-sized groups gave the largest partition 1.57 times as many rows as the smallest, against 1.00 for the default. For 10 tasks of 500,000 rows, the ratio was 6.0 against 1.01. Larger groups remain available through <code>spark.comet.shuffle.native.partitioning.roundrobin.positional.groupRows</code>.</p>
+<h2 id="benchmark-setup">Benchmark setup<a class="headerlink" href="#benchmark-setup" title="Permanent link">¶</a></h2>
+<ul>
+<li><strong>Workload</strong>: a typical real world compaction job, <code>spark.read.parquet(inputPath).repartition(50).write.parquet(outputPath)</code>, over one daily partition.</li>
+<li><strong>Data</strong>: 1,200 Parquet files and 200 GB in total, with about 200 columns nested up to seven levels deep. The job writes 50 Parquet files.</li>
+<li><strong>Spark</strong>: an internal fork of Spark 4.0.</li>
+<li><strong>Comet</strong>: 1.3.0-SNAPSHOT, a development build ahead of the 1.3.0 release. Positional round robin itself has been available since <a href="https://datafusion.apache.org/blog/2026/10/01/datafusion-comet-1.1.0/">Comet 1.1.0</a>.</li>
+<li><strong>Comet settings</strong>: <code>spark.comet.shuffle.native.partitioning.roundrobin.enabled=true</code> in both Comet runs, plus <code>spark.comet.shuffle.native.partitioning.roundrobin.positional.enabled=true</code> in the positional run. Nothing else differs between the two Comet runs.</li>
+<li><strong>Memory</strong>: peak memory is the mean over all executors.</li>
+</ul>
+<h2 id="results">Results<a class="headerlink" href="#results" title="Permanent link">¶</a></h2>
+<table class="table">
+<thead>
+<tr>
+<th></th>
+<th style="text-align: right;">Execution time</th>
+<th style="text-align: right;">Peak memory, mean over executors</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Spark 4.0</td>
+<td style="text-align: right;">1 h 20 min</td>
+<td style="text-align: right;">770 GB</td>
+</tr>
+<tr>
+<td>Comet, hash round robin</td>
+<td style="text-align: right;">1 h 10 min (1.1x)</td>
+<td style="text-align: right;">130 GB (5.9x less)</td>
+</tr>
+<tr>
+<td>Comet, positional round robin</td>
+<td style="text-align: right;"><strong>28 min (2.9x)</strong></td>
+<td style="text-align: right;"><strong>120 GB (6.4x less)</strong></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Positional round robin cut Comet's time from 70 to 28 minutes, 2.5x on its own, since it is the only setting that differs between the two Comet runs.</li>
+<li>Both Comet runs use about a sixth of Spark's memory. We have not profiled where Spark's memory goes. Its sort before the round robin fills execution memory up to its limit before it spills, so it can push Spark's peak toward its configured memory, but we have not measured how much of the gap it explains.</li>
+</ul>
+<h2 id="trying-it">Trying it<a class="headerlink" href="#trying-it" title="Permanent link">¶</a></h2>
+<pre><code>spark.comet.shuffle.native.partitioning.roundrobin.enabled=true
+spark.comet.shuffle.native.partitioning.roundrobin.positional.enabled=true
+</code></pre>
+<p>Both settings are off by default. Native round robin is off because it sends rows to different partitions than Spark's, so each output file holds different rows than it would under Spark. The set of rows is the same, and sorted output is identical. Compaction only needs files of even size, so this rarely matters there.</p>
+<p>Positional placement applies when the round robin shuffle reads from a native Parquet scan with only deterministic projections and filters on top, the shuffle manager is not Celeborn, and the schema has no view types. Every other round robin shuffle keeps hash placement. The <a href="https://datafusion.apache.org/comet/contributor-guide/native_shuffle.html">native shuffle guide</a> has the full argument.</p>
+<h2 id="whats-next">What's next<a class="headerlink" href="#whats-next" title="Permanent link">¶</a></h2>
+<ul>
+<li><strong>Runs for hash partitioning.</strong> Hash and range partitioning still gather row by row, even when a whole batch goes to one partition. That is common in Iceberg writes that rebalance on a partition column with one value per run, such as the date of a daily job. <a href="https://github.com/apache/datafusion-comet/pull/7636">#7636</a>, in review, slices contiguous rows there too (<a href="https://github.com/apache/datafusion-comet/issues/7474">#7474</a>).</li>
+<li><strong>More plans.</strong> Positional placement covers scans with projections and filters. Admitting another operator needs its own argument that the operator replays its rows in the same order.</li>
+<li><strong>Celeborn.</strong> Push shuffle needs tests with sliced batches and with an indeterminate stage's rollback before it can use positional placement.</li>
+</ul>
+<h2 id="pull-requests-and-issues">Pull requests and issues<a class="headerlink" href="#pull-requests-and-issues" title="Permanent link">¶</a></h2>
+<ul>
+<li><strong>Round robin in the native shuffle</strong> (<a href="https://github.com/apache/datafusion-comet/issues/3067">#3067</a>, fixed by <a href="https://github.com/apache/datafusion-comet/pull/3076">#3076</a>). Hash partitioning on all columns, off by default. It builds on <a href="https://github.com/apache/datafusion-comet/pull/3077">#3077</a>, which extended murmur3 to complex types.</li>
+<li><strong>Slow round robin shuffle writes on nested schemas</strong> (<a href="https://github.com/apache/datafusion-comet/issues/5397">#5397</a>). The issue behind this work.</li>
+<li><strong>A faster hash</strong> (<a href="https://github.com/apache/datafusion-comet/pull/5450">#5450</a>, closed). XXH3 instead of murmur3, slower on the cluster.</li>
+<li><strong>Vectorized round robin</strong> (<a href="https://github.com/apache/datafusion-comet/pull/5449">#5449</a>, closed). Batch placement, fast but not safe under retries.</li>
+<li><strong>Positional round robin</strong> (<a href="https://github.com/apache/datafusion-comet/pull/6095">#6095</a>, merged, in Comet 1.1.0). Row-ordinal placement, gated on the plan, with a run-based copy.</li>
+<li><strong>Contiguous rows in hash partitioning</strong> (<a href="https://github.com/apache/datafusion-comet/issues/7474">#7474</a>, in review in <a href="https://github.com/apache/datafusion-comet/pull/7636">#7636</a>).</li>
+</ul>
+<h2 id="get-involved">Get involved<a class="headerlink" href="#get-involved" title="Permanent link">¶</a></h2>
+<p>Thanks to <a href="https://github.com/andygrove">@andygrove</a> for native and positional round robin, to <a href="https://github.com/comphead">@comphead</a> for driving the efforts and experiments in #5449 and #5450, to <a href="https://github.com/sunchao">@sunchao</a> for the idea of placing fixed-size groups of rows, and to <a href="https://github.com/sunchao">@sunchao</a> and <a href="https://github.com/mbutrovich">@mbutrovich</a> for the reviews that shaped its retry safety and defaults.</p>
+<p>Issues, pull requests and results from other nested workloads are welcome. See the <a href="https://datafusion.apache.org/comet/contributor-guide/index.html">Comet contributor guide</a>.</p>
+
+<!--
+  Comments Section
+  Loaded only after explicit visitor consent to comply with ASF policy.
+-->
+
+<div>
+  <hr>
+  <h3 id="comments">Comments<a class="headerlink" href="#comments" title="Permanent link">&para;</a></h3>
+
+  <!-- Local loader script -->
+  <script src="/blog/js/giscus-consent.js" defer></script>
+
+  <!-- Consent UI -->
+  <div id="giscus-consent">
+    <p>
+        We use <a href="https://giscus.app/">Giscus</a> for comments, powered by GitHub Discussions.
+        To respect your privacy, Giscus and comments will load only if you click "Show Comments"
+    </p>
+
+    <div class="consent-actions">
+      <button id="giscus-load" type="button">Show Comments</button>
+      <button id="giscus-revoke" type="button" hidden>Hide Comments</button>
+    </div>
+
+    <noscript>JavaScript is required to load comments from Giscus.</noscript>
+  </div>
+
+  <!-- Container where Giscus will render -->
+  <div id="comment-thread"></div>
+</div>      </div>
+      <aside class="toc-container d-none d-md-block col-md-4 col-xl-3 ms-xl-2">
+        <div class="toc"><span class="toctitle">Contents</span><ul>
+<li><a href="#what-compaction-does">What compaction does</a><ul>
+<li><a href="#how-the-job-runs">How the job runs</a></li>
+<li><a href="#wide-and-deep-data">Wide and deep data</a></li>
+</ul>
+</li>
+<li><a href="#round-robin-in-spark-and-in-comet">Round robin in Spark and in Comet</a><ul>
+<li><a href="#spark-deals-rows-by-position">Spark deals rows by position</a></li>
+<li><a href="#comet-hashed-every-column">Comet hashed every column</a></li>
+</ul>
+</li>
+<li><a href="#hashing-made-compaction-slow">Hashing made compaction slow</a></li>
+<li><a href="#attempt-1-a-faster-hash">Attempt 1: a faster hash</a></li>
+<li><a href="#attempt-2-vectorized-round-robin">Attempt 2: vectorized round robin</a><ul>
+<li><a href="#the-catch-task-and-executor-restarts">The catch: task and executor restarts</a></li>
+</ul>
+</li>
+<li><a href="#positional-round-robin">Positional round robin</a><ul>
+<li><a href="#placement">Placement</a></li>
+<li><a href="#retry-safety-comes-from-the-plan">Retry safety comes from the plan</a></li>
+<li><a href="#copying-runs-instead-of-rows">Copying runs instead of rows</a></li>
+</ul>
+</li>
+<li><a href="#benchmark-setup">Benchmark setup</a></li>
+<li><a href="#results">Results</a></li>
+<li><a href="#trying-it">Trying it</a></li>
+<li><a href="#whats-next">What's next</a></li>
+<li><a href="#pull-requests-and-issues">Pull requests and issues</a></li>
+<li><a href="#get-involved">Get involved</a></li>
+</ul>
+</div>
+      </aside>
+      <script src="/blog/js/toc-highlight.js" defer></script>
+    </div>
+  </div>
+</div>    
+    <!-- footer -->
+    <div class="row g-0">
+      <div class="col-12">
+        <p style="font-style: italic; font-size: 0.8rem; text-align: center;">
+          Copyright 2026, <a href="https://www.apache.org/">The Apache Software Foundation</a>, Licensed under the <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache License, Version 2.0</a>.<br/>
+          Apache&reg; and the Apache logo are trademarks of The Apache Software Foundation.
+        </p>
+        <p style="font-size: 0.8rem; text-align: center;">
+          <a href="https://www.apache.org/">Foundation</a> |
+          <a href="https://www.apache.org/events/current-event.html">Events</a> |
+          <a href="https://www.apache.org/licenses/">License</a> |
+          <a href="https://www.apache.org/security/">Security</a> |
+          <a href="https://www.apache.org/foundation/sponsorship.html">Sponsorship</a> |
+          <a href="https://www.apache.org/foundation/thanks.html">Thanks</a> |
+          <a href="https://privacy.apache.org/policies/privacy-policy-public.html">Privacy</a>
+        </p>
+      </div>
+    </div>
+    <script src="/blog/js/bootstrap.bundle.min.js"></script>  </main>
+  </body>
+</html>
