@@ -35,9 +35,6 @@ This is the first release from the new [apache/datafusion-spark] repository. Eve
 up to 56.0.0, was released as part of the main DataFusion repository. The release has 95 commits from
 16 contributors, and adds 23 new functions. The [changelog] has the full list of changes.
 
-This post covers why the crate moved, how we now test it against Spark on every pull request, the
-changes that bring its design closer to Spark's, and the new functions.
-
 [`datafusion-spark`]: https://crates.io/crates/datafusion-spark
 [Apache DataFusion]: https://datafusion.apache.org
 [Apache Spark]: https://spark.apache.org
@@ -98,7 +95,7 @@ bug fixes in patch releases. A 56.x release must not break code that builds agai
 makes a function's result match Spark counts as a bug fix, not a breaking change. The [versioning
 policy] has the details.
 
-There is a cost to this. Comet and Sail now need a separate `datafusion-spark` release, with its own
+The cost is that Comet and Sail now need a separate `datafusion-spark` release, with its own
 vote, after each DataFusion release before they can upgrade. Both projects also test DataFusion
 before it is released. To keep that working, the plan is to keep a long-lived branch here that
 follows DataFusion's development branch, as Comet and Ballista already do.
@@ -123,9 +120,9 @@ can be compared as text. The runner reports each difference with its `file:line`
 expected result and Spark's result, and separates real differences from ones that only differ in
 row order, decimal scale or the last floating-point digits.
 
-An early full run, on 2,715 records, found 79 records where Spark returned different rows, 88
-where Spark raised an error that the file didn't expect, and 25 where the file expected an error
-and Spark returned a result.
+An early full run, on the 2,715 records the files held at the time ([#54]), found 79 records where
+Spark returned different rows, 88 where Spark raised an error that the file didn't expect, and 25
+where the file expected an error and Spark returned a result.
 
 [PySpark runner]: https://github.com/apache/datafusion-spark/blob/v56.1.0/crates/sqllogictest/scripts/README.md
 [#54]: https://github.com/apache/datafusion-spark/pull/54
@@ -169,10 +166,8 @@ minutes. It fails if a record differs from Spark without a marker, or if a marke
 When it was turned on, 2,907 records matched Spark, 260 were marked as known differences, and 588
 were skipped because Spark can't run them.
 
-The other CI checks, including the sqllogictests in both modes described below, are now required
-before a pull request can merge ([#371]). The PySpark job isn't a required check, because it only
-runs when an `.slt` file or the runner changes, and a required check that doesn't run would block
-the pull request.
+The other CI checks are now required before a pull request can merge ([#371]). The PySpark job
+isn't, because it only runs when an `.slt` file or the runner changes.
 
 [#369]: https://github.com/apache/datafusion-spark/pull/369
 [#371]: https://github.com/apache/datafusion-spark/pull/371
@@ -216,12 +211,11 @@ than Spark's when it rejected one.
 `implicitCast` rules for both ANSI mode on and off. It also returns Spark's errors, with the
 SQLSTATE. `sha2`, which Spark declares as `(BINARY, INT)`, shows the difference:
 
-| Query                                  | 56.0.0                                                | 56.1.0 and Spark 4.2.0                                                                                 |
-| -------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `sha2('Spark', '256')`                 | `Function 'sha2' requires Int32, but received String` | the SHA-256 hash                                                                                       |
-| `sha2('Spark', CAST(256.7 AS DOUBLE))` | `requires Int32, but received Float64`                | the SHA-256 hash                                                                                       |
-| `sha2(CAST(1 AS INT), 256)`            | `requires Binary, but received Int32`                 | `[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] The first parameter of sha2 requires the "BINARY" type ...` |
-| `sha2('Spark')`                        | `Function 'sha2' expects 2 arguments but received 1`  | `[WRONG_NUM_ARGS.WITHOUT_SUGGESTION] The sha2 requires 2 parameters but the actual number is 1. ...`   |
+| Query                       | 56.0.0                                | 56.1.0 and Spark 4.2.0                      |
+| --------------------------- | ------------------------------------- | ------------------------------------------- |
+| `sha2('Spark', '256')`      | `requires Int32, but received String` | the SHA-256 hash                            |
+| `sha2(CAST(1 AS INT), 256)` | `requires Binary, but received Int32` | `[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE]` |
+| `sha2('Spark')`             | `expects 2 arguments but received 1`  | `[WRONG_NUM_ARGS.WITHOUT_SUGGESTION]`       |
 
 `sha2`, `sha1` and `crc32` use it in this release, and more functions will move to it.
 
@@ -288,7 +282,7 @@ ANSI mode on ([#66]).
 
 ## New functions
 
-This release adds 23 functions:
+New in this release:
 
 | Category      | Functions                                                                                   |
 | ------------- | ------------------------------------------------------------------------------------------- |
@@ -352,7 +346,7 @@ requests, filed issues, and took part in the discussion about moving the crate.
 
 ## Get involved
 
-There is plenty left to do. Open problems include porting the rest of Comet's `CAST`, fixing the
+Open problems include porting the rest of Comet's `CAST`, fixing the
 known differences marked in the test files, typing numeric literals the way Spark does ([#97]), and
 supporting behavior that differs between Spark versions ([#16]). If you work with Spark and want to
 help, see the [contributor guide] and the [open issues].
