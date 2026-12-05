@@ -50,8 +50,8 @@ changes that bring its design closer to Spark's, and the new functions.
 
 Until this release, the `.slt` test files for `datafusion-spark` held expected results that came
 from DataFusion, and nothing checked them against Spark. A reviewer had no way to confirm an
-expected value without running Spark themselves. Each time someone did run the tests on Spark, they
-found differences, including tests that asserted the wrong value.
+expected value without running Spark themselves. When people did run the tests on Spark by hand,
+they kept finding differences, including tests that asserted the wrong value.
 
 The fix is to run Spark in CI, but that did not fit the main DataFusion repository. Most
 DataFusion contributors work on the core engine and have no reason to install Spark or debug a Spark
@@ -62,8 +62,8 @@ are trying to make cheaper.
 We discussed the options in [apache/datafusion-spark#87] and agreed to move the crate to its own
 repository, following the same model as Comet and Ballista. In the new repository:
 
-- **CI runs Spark.** The people reviewing pull requests are people who work with Spark and can
-  debug a difference from it.
+- **CI runs Spark.** The people who review pull requests here work with Spark and can debug a
+  failure.
 - **Releases are decoupled from DataFusion.** `datafusion-spark` used to ship only with each
   DataFusion release. It now releases from `main` as often as needed, so a fix or a new function
   does not have to wait for the next DataFusion major version.
@@ -79,9 +79,9 @@ cargo run -p datafusion-spark-cli
 cargo run -p datafusion-spark-cli -- --ansi false
 ```
 
-The Spark-specific options that lived in `datafusion-common` (`datafusion.spark.*`) are now a
-`ConfigExtension` in this crate, `SparkOptions` ([#98]). The old key is still honored for
-DataFusion 56.
+Spark's configuration now lives in this crate as a `ConfigExtension`, `SparkOptions` ([#98]),
+rather than in `datafusion-common`. Its key is `spark.map_key_dedup_policy`, and the old
+`datafusion.spark.map_key_dedup_policy` key still works with DataFusion 56.
 
 [apache/datafusion-spark#87]: https://github.com/apache/datafusion-spark/issues/87
 [apache/datafusion#27337]: https://github.com/apache/datafusion/pull/27337
@@ -110,7 +110,7 @@ follows DataFusion's development branch, as Comet and Ballista already do.
 
 ### The PySpark runner
 
-The new [PySpark runner] runs every record in the `.slt` files on PySpark 4.2.0 and compares
+The new [PySpark runner] runs the records in the `.slt` files on PySpark 4.2.0 and compares
 Spark's result with the expected result in the file ([#54]). The files are written for DataFusion,
 so the runner translates the few things that Spark spells differently. For example, `arrow_cast(x,
 'Utf8View')` becomes `CAST(x AS STRING)`, `spark_cast(x, 'type')` becomes `CAST(x AS type)`, and
@@ -166,7 +166,8 @@ are removed as the bugs are fixed.
 With every known difference marked, the runner passes on `main`, and CI now runs it on every pull
 request that changes an `.slt` file or the runner ([#369]). The job takes about two and a half
 minutes. It fails if a record differs from Spark without a marker, or if a marked record now passes.
-When it was turned on, 2,907 records matched Spark and 260 were marked as known differences. CI
+When it was turned on, 2,907 records matched Spark, 260 were marked as known differences, and 588
+were skipped because Spark can't run them. CI
 checks are now required before a pull request can merge ([#371]).
 
 [#369]: https://github.com/apache/datafusion-spark/pull/369
@@ -184,16 +185,17 @@ The sqllogictest runner now runs every file twice ([#316]): once with the defaul
 once in an `evaluate` mode that turns off constant folding, so every call runs through
 `invoke_with_args()`. The first run in `evaluate` mode found eight functions with no working
 `invoke_with_args()` (`if`, `unix_date`, `date_diff`, `date_trunc`, `time_trunc`, `trunc`,
-`add_months` and `base64`) and two bugs in that path. In this release, `time_trunc` and
-`date_part` implement `invoke_with_args()`, and `concat_ws` no longer panics when all of its
-arguments are scalars.
+`add_months` and `base64`) and two bugs in that path. This release fixes `time_trunc` and both
+bugs: `concat_ws` panicked when all of its arguments were scalars, and `make_dt_interval` returned
+NULL from a result it declared as non-nullable. The others have open issues, and their records are
+marked `skipif evaluate` until they are fixed.
 
 [#316]: https://github.com/apache/datafusion-spark/pull/316
 
 ## Closer to Spark's design
 
-Many of the differences the runner found had the same causes. Spark applies some rules in one
-place for every function, such as casting arguments, finding a common type for several arguments,
+Several of the differences the runner found come from rules that Spark applies in one place for
+every function, such as casting arguments, finding a common type for several arguments,
 and deciding whether a result can be NULL. In `datafusion-spark`, each function implemented its own
 version of these rules, and the copies had drifted apart. This release adds shared versions of
 these rules, ported from Spark, so that a fix lands once.
@@ -235,8 +237,7 @@ planning.
 `SparkNullability` ([#389]) declares both, and about 60 functions use it. Each declaration names
 the Spark expression it follows, so it can be checked against Spark's source. With this change, 13
 functions that Spark marks as non-nullable for non-nullable arguments are no longer always
-nullable, calls with a NULL literal argument are folded during planning, and `make_dt_interval` no
-longer fails a batch by returning NULL from a result declared as non-nullable.
+nullable, and calls with a NULL literal argument are folded during planning.
 
 [#389]: https://github.com/apache/datafusion-spark/pull/389
 
@@ -273,10 +274,10 @@ returning a result that differs from Spark's.
 
 ### Division
 
-With the Spark SQL dialect, `SELECT 1 / 2` used to return `0`, while Spark returns `0.5`. The
-planner now plans `/` on non-decimal numbers as a Spark division that casts both sides to `DOUBLE`,
-and returns NULL for a zero divisor with ANSI mode off or raises an error with ANSI mode on
-([#66]).
+`SELECT 1 / 2` used to return `0`, while Spark returns `0.5`. With the crate's `sql` feature
+enabled, the Spark planner now plans `/` on non-decimal numbers as a Spark division that casts both
+sides to `DOUBLE`. It returns NULL for a zero divisor with ANSI mode off, and raises an error with
+ANSI mode on ([#66]).
 
 [#66]: https://github.com/apache/datafusion-spark/pull/66
 
@@ -297,22 +298,22 @@ This release adds 23 functions:
 
 There are also 23 bug fixes that make existing functions match Spark, including `pow`, `atan2`
 with `-0.0`, `pmod`, `expm1` (which now uses fdlibm's algorithm, as Spark does), `unbase64`,
-`encode`, `url_decode`, `format_string` and `to_json`.
+`encode`, `url_decode` and `format_string`.
 
 Most functions are now documented with `#[user_doc]`, and the [function reference], which covers
-125 functions, is generated from those docs. Each entry describes how the function differs from the DataFusion built-in of the same
-name, if there is one.
+125 functions, is generated from those docs. Each entry describes how the function differs from the
+DataFusion built-in of the same name, if there is one.
 
 [function reference]: https://github.com/apache/datafusion-spark/blob/v56.1.0/docs/functions/README.md
 
 ## Getting started
 
-Add the crate alongside DataFusion 56:
+Add the crate alongside DataFusion 56. The `sql` feature is only needed for Spark's `/` in SQL:
 
 ```toml
 [dependencies]
 datafusion = "56"
-datafusion-spark = { version = "56.1", features = ["core"] }
+datafusion-spark = { version = "56.1", features = ["core", "sql"] }
 ```
 
 Then register the Spark functions after DataFusion's defaults, so that they replace the DataFusion
@@ -337,12 +338,12 @@ let df = ctx.sql("SELECT sha2('Spark', 256)").await?;
 
 Thank you to everyone who contributed to this release:
 
-Andy Grove, compiler-segfault, Kazantsev Maksim, mattsu, Muhammad Umar Nadeem,
-Reda Araar, Rishabh Bhardwaj, Ritesh17rb, Roopesh S, Sanghoon, Sergey Zhukov, Shaurya Jain, Subodh,
-Wali Ahed Hussain, Xander and Yupsecous.
+Andy Grove, compiler-segfault, Kazantsev Maksim, mattsu, Muhammad Umar Nadeem, Reda Araar,
+Rishabh Bhardwaj, Ritesh17rb, Roopesh S, Sanghoon, Sergey Zhukov, Shaurya Jain, Subodh, Wali Ahed
+Hussain, Xander and Yupsecous.
 
-Thank you to Bhargava Vadlamani for serving as release manager, and to everyone who reviewed pull requests, filed issues, and took part in the
-discussion about moving the crate.
+Thank you to Bhargava Vadlamani for serving as release manager, and to everyone who reviewed pull
+requests, filed issues, and took part in the discussion about moving the crate.
 
 ## Get involved
 
