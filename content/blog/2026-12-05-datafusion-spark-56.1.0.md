@@ -167,8 +167,12 @@ With every known difference marked, the runner passes on `main`, and CI now runs
 request that changes an `.slt` file or the runner ([#369]). The job takes about two and a half
 minutes. It fails if a record differs from Spark without a marker, or if a marked record now passes.
 When it was turned on, 2,907 records matched Spark, 260 were marked as known differences, and 588
-were skipped because Spark can't run them. CI
-checks are now required before a pull request can merge ([#371]).
+were skipped because Spark can't run them.
+
+The other CI checks, including the sqllogictests in both modes described below, are now required
+before a pull request can merge ([#371]). The PySpark job isn't a required check, because it only
+runs when an `.slt` file or the runner changes, and a required check that doesn't run would block
+the pull request.
 
 [#369]: https://github.com/apache/datafusion-spark/pull/369
 [#371]: https://github.com/apache/datafusion-spark/pull/371
@@ -187,8 +191,9 @@ once in an `evaluate` mode that turns off constant folding, so every call runs t
 `invoke_with_args()` (`if`, `unix_date`, `date_diff`, `date_trunc`, `time_trunc`, `trunc`,
 `add_months` and `base64`) and two bugs in that path. This release fixes `time_trunc` and both
 bugs: `concat_ws` panicked when all of its arguments were scalars, and `make_dt_interval` returned
-NULL from a result it declared as non-nullable. The others have open issues, and their records are
-marked `skipif evaluate` until they are fixed.
+NULL from a result it declared as non-nullable. `add_months` and `base64` have been fixed on `main`
+since the release, and the rest have open issues. Until a function is fixed, its records are marked
+`skipif evaluate`.
 
 [#316]: https://github.com/apache/datafusion-spark/pull/316
 
