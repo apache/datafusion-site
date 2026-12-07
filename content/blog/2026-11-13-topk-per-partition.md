@@ -2,7 +2,7 @@
 layout: post
 title: Optimizing Top-K Per Group Queries in Apache DataFusion
 date: 2026-11-13
-author: Vadim Lazuk, Andrew Lamb (InfluxData)
+author: <a href="https://github.com/Inf1mum">Vadim Lazuk</a>, <a href="https://github.com/alamb">Andrew Lamb</a> (InfluxData)
 categories: [performance]
 ---
 
@@ -34,12 +34,15 @@ limitations under the License.
 }
 </style>
 
-*[Vadim Lazuk](https://github.com/Inf1mum)*
+DataFusion 56 introduces a special operator for "Partitioned Top-K Queries"
+which makes such queries up to 6.8x faster. 
 
-"The five best-selling products in each category" is a common analytics
-query. It ranks the rows within each group, keeping only the top three per group, and
-discards the rest. In SQL this is can be written using the `row_number` ranking window
-function and a filter:
+An example query with this pattern
+is "find the five best-selling products in each category". To compute this
+value, a query engine must first rank the rows within each category, and then
+return only the top three rows in each category, discarding the rest. In SQL
+this can be written using the [`row_number` window function][row-number-docs] and a
+filter:
 
 ```sql
 SELECT * FROM (
@@ -53,15 +56,15 @@ SELECT * FROM (
 
 Semantically, this query 
 
-1. Divides `sales` into groups, each with a single distinct `category`  (`PARTITION BY`).
-2. Orders the rows within each group  by `revenue` (`ORDER BY revenue DESC`).
+1. Divides `sales` into partitions each with a single distinct `category`  (`PARTITION BY`).
+2. Orders the rows within each partition  by `revenue` (`ORDER BY revenue DESC`).
 3. Adds the row number (`1`, `2`, `3`, `4`, ...) as a new column (`ROW_NUMBER()`).
-4. Removes all rows where the row number is greater than `3` (`WHERE rn <= 3`).
+4. Removes all rows where `row_number` is greater than `3` (`WHERE rn <= 3`).
 
-For example, here are two groups (`category = 'books'` and `category =
-'magazines'`) and the rows that are returned after the filter:
+For example, given two partitions (`category = 'books'` and `category =
+'magazines'`) here are the rows that are returned after the filter:
 
-category | revenue | rn | keep? |
+category | revenue | rn | returned? |
 ---------|--------:|---:|-------|
 books    |     300 |  1 | ✅
 books    |     250 |  2 | ✅
@@ -76,41 +79,33 @@ magazines |     200 |  3 | ✅
 magazines |     100 |  4 |
 magazines |     100 |  ... |
 
-
 This example points toward the key optimization: minimize work for rows that are 
-discarded. Rather than sorting all 10,000 books, it is far more efficient to just keep
-track of the current top 3, very similarly to the [Top-K optimization][top-k]
+discarded. Rather than sorting all 10,000 books, it is far more efficient to
+track  the current top 3, similarly to the [Top-K optimization][top-k]
 for `ORDER BY ... LIMIT`. The difference in this case is that we must track the top
-items in each distinct `category`.
-
-In the rest of this post, we use **N** to mean the number of input rows, **P**
-the number of distinct groups (partitions), and **K** the number of rows
-kept per group (3 in the query above).
-
-Prior to version 56, DataFusion evaluated queries like this by sorting all the 
-rows and filtering all but the top `N`. DataFusion now has a specialized
-operator for this pattern: with [datafusion.optimizer.enable_window_topn]
-enabled, `PartitionedTopKExec` keeps only the top `K` rows per group, and the same
-query runs up to **6.8x faster** in the benchmarks below. This post shows what
-changes in the plan, where the new operator helps, and where it does not.
+items for each distinct `category`.
 
 ## The Default Plan Sorts Everything
 
 DataFusion optimizes [sort-based window function evaluation][window-evaluation]
-using the technique in [Cao et al. (VLDB 2012)][cao-window-functions]. It sorts
+using the technique described [Cao et al. (VLDB 2012)][cao-window-functions]. It sorts
 the input on a single key made up of the `PARTITION BY` expressions followed by
-the `ORDER BY` expressions.<sup id="fn1">[1](#footnote1)</sup> In our example,
-sorting by `(category ASC, revenue DESC)` puts each category's rows together,
-and for each category the rows are ordered highest revenue first.
-[`ROW_NUMBER()`][row-number-source] then numbers the rows starting at 1 within
-each distinct category.
+the `ORDER BY` expressions.<sup id="fn1">[1](#footnote1)</sup> 
 
-This plan reuses DataFusion's [external sort][external-sort], which can spill
-to disk when the input exceeds the available memory. When DataFusion knows
-the input already has the required ordering, it can skip the sort entirely,
-as described in [Using Ordering for Better Plans in Apache DataFusion][ordering-analysis].
+In our example above, this means sorting by `(category ASC, revenue DESC)` which
+puts each category's rows together, and then within each category the rows are
+ordered highest revenue first. [`ROW_NUMBER()`][row-number-source] then simply
+generates an incrementing value starting at 1 within each category.
 
-The plan for the query above looks like this (abridged):
+This strategy works for any sort based window function and performs well as it
+reuses DataFusion's highly optimized concurrent sorting, as well as optimizing
+sorting out entirely when the input already has the required ordering as
+described in [Using Ordering for Better Plans in Apache
+DataFusion][ordering-analysis]. This technique also works for arbitrary sized
+inputs via DataFusion's [external sort][external-sort], which spills to disk
+when the input exceeds the available memory
+
+The plan for the query above looks like this:
 
 ```text
 ProjectionExec
@@ -130,7 +125,19 @@ Each stage does work on rows the filter later throws away:
 So for example, with 10 million rows, 1,000 groups, and `K = 3`, the plan sorts
 all 10  million rows to keep 3,000.
 
+In the rest of this post, we use **N** to mean the number of input rows, **P**
+the number of distinct groups (partitions), and **K** the number of rows
+kept per group (3 in the query above).
+
 ## How It Works
+
+
+Prior to version 56, DataFusion evaluated queries like this by sorting all the
+rows and filtering all but the top `N`. DataFusion now has a specialized
+operator for this pattern: with [datafusion.optimizer.enable_window_topn]
+enabled, `PartitionedTopKExec` keeps only the top `K` rows per group, and the same
+query runs up to **6.8x faster** in the benchmarks below. This post shows what
+changes in the plan, where the new operator helps, and where it does not.
 
 `PartitionedTopKExec` is a specialized operator that holds just the top K
 rows for each distinct partition key in a hash map of bounded heaps. It
@@ -291,6 +298,7 @@ to reuse the same ordering.
 
 [cao-window-functions]: https://www.vldb.org/pvldb/vol5/p1244_yucao_vldb2012.pdf#page=2
 [window-evaluation]: https://datafusion.apache.org/blog/2025/04/19/user-defined-window-functions/#how-datafusion-evaluates-window-functions-quickly
+[row-number-docs]: https://datafusion.apache.org/user-guide/sql/window_functions.html#row-number
 [row-number-source]: https://github.com/apache/datafusion/blob/56.0.0/datafusion/functions-window/src/row_number.rs#L115-L144
 [external-sort]: https://github.com/apache/datafusion/blob/56.0.0/datafusion/physical-plan/src/sorts/sort.rs#L131-L149
 [top-k]: https://datafusion.apache.org/blog/2025/09/10/dynamic-filters/#background-topk-and-dynamic-filters
