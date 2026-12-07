@@ -38,7 +38,7 @@ DataFusion 56 introduces a special operator for "Partitioned Top-K Queries"
 which makes such queries up to 6.8x faster. 
 
 An example query with this pattern
-is "find the five best-selling products in each category". To compute this
+is "find the three best-selling products in each category". To compute this
 value, a query engine must first rank the rows within each category, and then
 return only the top three rows in each category, discarding the rest. In SQL
 this can be written using the [`row_number` window function][row-number-docs] and a
@@ -64,20 +64,20 @@ Semantically, this query
 For example, given two window partitions (`category = 'books'` and `category =
 'magazines'`) here are the rows that are returned after the filter:
 
-category | revenue | rn | returned? |
----------|--------:|---:|-------|
-books    |     300 |  1 | ✅
-books    |     250 |  2 | ✅
-books    |     200 |  3 | ✅
-books    |     150 |  4 | 
-books    |     100 |  5 | 
-books    |      50 |  ... | 
-books    |      20 |  10000 | 
-magazines |     400 |  1 | ✅
-magazines |     300 |  2 | ✅
-magazines |     200 |  3 | ✅
-magazines |     100 |  4 |
-magazines |     100 |  ... |
+| category  | revenue |    rn | returned? |
+|-----------|--------:|------:|-----------|
+| books     |     300 |     1 | ✅        |
+| books     |     250 |     2 | ✅        |
+| books     |     200 |     3 | ✅        |
+| books     |     150 |     4 |           |
+| books     |     100 |     5 |           |
+| books     |      50 |   ... |           |
+| books     |      20 | 10000 |           |
+| magazines |     400 |     1 | ✅        |
+| magazines |     300 |     2 | ✅        |
+| magazines |     200 |     3 | ✅        |
+| magazines |     100 |     4 |           |
+| magazines |     100 |   ... |           |
 
 This example shows the key observation: only the top rows per window partition
 are needed, and the rest are discarded. Rather than sort all 10,000 books, it is
@@ -151,6 +151,7 @@ ProjectionExec
     RepartitionExec: partitioning=Hash([category], ...)
       DataSourceExec
 ```
+Again, visually:
 
 <div class="text-center">
 <img src="/blog/images/topk-per-partition/new-query-plan.svg" class="img-fluid"
@@ -161,26 +162,39 @@ The hash repartition sends every row for a category to the same execution partit
 `PartitionedTopKExec` then supplies the top three rows and their row numbers
 directly to `ProjectionExec`.
 
-For example using our previous example, given the unsorted input like 
+Here are some of the same sales rows in the order they might arrive. Rows for
+the 10,000 books are interleaved with magazine sales, and the revenues can
+arrive in any order:
 
-```text
-category | revenue
----------|--------
-books    |  100
-magazines     |   50
-books    |  200
-magazines     |  150
-books    |  300
-books    |  400
-```
+| category  | revenue |
+|-----------|--------:|
+| books     |     100 |
+| magazines |     100 |
+| books     |     250 |
+| magazines |     300 |
+| books     |     200 |
+| magazines |     100 |
+| magazines |     200 |
+| books     |     300 |
+| magazines |     400 |
+| books     |     150 |
+| magazines |      90 |
+| books     |      50 |
+| magazines |      80 |
+| books     |      20 |
+| magazines |      60 |
+| …         |       … |
 
-The operator keeps two heaps: `books` retains `{400, 300, 200}` and evicts or
-skips and values lower than that, such as {100}. Similarly the heap for
-`magazines` retains `{150, 50}`.
+When the book with revenue 300 arrives, the books heap already holds 100, 250,
+and 200. The operator replaces 100, the smallest retained revenue, with 300.
+It can then skip the book with revenue 150 because the smallest retained value
+is now 200. Magazine sales compete only with other magazines in their own heap.
+After all rows have been read, the operator emits revenues 300, 250, and 200
+for books and 400, 300, and 200 for magazines, matching the earlier table.
 
 <div class="text-center">
 <img src="/blog/images/topk-per-partition/map-of-heaps.svg" class="img-fluid"
-     alt="Inside PartitionedTopKExec, each category maps to a heap of up to three entries. Each entry holds a revenue sort key and a reference to a stored row. The books heap has root 200 and children 400 and 300. Inserting 400 evicted 100. The magazines heap has root 50 and one child, 150." />
+     alt="Each category maps to its own heap. Books retains 200, 250, and 300 after 300 evicts 100. Magazines retains 200, 300, and 400. Both heaps have 200 at the root." />
 </div>
 
 Computational complexity changes from **O(N log N)** time and **O(N)**
