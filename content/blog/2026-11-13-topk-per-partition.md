@@ -85,7 +85,7 @@ track  the current top 3, similarly to the [Top-K optimization][top-k]
 for `ORDER BY ... LIMIT`. The difference in this case is that we must track the top
 items for each distinct `category`.
 
-## The Default Plan Sorts Everything
+## The Default Plan Works in General, but Does Extra Work
 
 DataFusion optimizes [sort-based window function evaluation][window-evaluation]
 using the techniques from [Cao et al. (VLDB 2012)][cao-window-functions]. It
@@ -100,12 +100,10 @@ ordered highest revenue first. [`ROW_NUMBER()`][row-number-source] then simply
 generates an incrementing value starting at 1 within each category.
 
 This strategy works for any sort based window function and performs well as it
-1. reuses DataFusion's highly optimized concurrent repartitioning and sorting (see section , 
-2. optimizes sortig entirely with pre-sorted inputs as 
-described in [Using Ordering for Better Plans in Apache
-DataFusion][ordering-analysis] and 3. works for arbitrary sized
-inputs via DataFusion's [external sort][external-sort], which spills to disk
-when the input exceeds the available memory.  
+1) reuses DataFusion's highly optimized concurrent repartitioning and sorting (see section , 
+2) avoids sorting entirely with pre-sorted inputs as 
+described in [a previous post][ordering-analysis], and
+3) works for arbitrary sized inputs as it uses DataFusion's optimized [external sort][external-sort].  
 
 The plan for the query above looks like this 
 
@@ -117,77 +115,68 @@ ProjectionExec
         DataSourceExec
 ```
 
+Visually:
+
 <div class="text-center">
 <img src="/blog/images/topk-per-partition/original-query-plan.svg" class="img-fluid"
      alt="Original plan, read from bottom to top. Scan sales, sort all rows by category and descending revenue, number every row within its category, keep rows with rn ≤ 5, and project the result." />
 </div>
 
-Each stage does work on rows the filter later throws away:
+Many operators in this plan do work that subsequent operators discard. In particular:
 
 - `SortExec` sorts the entire dataset by `(category, revenue)`.
 - `BoundedWindowAggExec` numbers every row, including the ones about to be
   discarded.
 - `FilterExec` evaluates `rn <= 5` for all rows
 
-So for example, with 10 million rows, 1,000 groups, and `K = 3`, the plan sorts
-all 10  million rows to keep 3,000.
-
-In the rest of this post, we use **N** to mean the number of input rows, **P**
-the number of distinct groups (partitions), and **K** the number of rows
-kept per group (3 in the query above).
+So for example, if the input `N` = 10 million rows, 1,000 groups, and `K = 3`, the plan sorts
+all 10 million rows to keep 3,000.<sup id="fn2">[2](#footnote2)</sup>
 
 ## How It Works
 
+DataFusion now has a specialized operator for this pattern called
+[`PartitionedTopKExec`][partitioned-topk-source], which reads the unsorted input
+only once, keeping the top `K` rows for each distinct partition key in a hash
+map of bounded heaps. It emits the surviving rows grouped by partition and
+ordered within each partition, assigning row numbers as it generates output
+([#26133]).
 
-Prior to version 56, DataFusion evaluated queries like this by sorting all the
-rows and filtering all but the top `N`. DataFusion now has a specialized
-operator for this pattern: with [datafusion.optimizer.enable_window_topn]
-enabled, `PartitionedTopKExec` keeps only the top `K` rows per group, and the same
-query runs up to **6.8x faster** in the benchmarks below. This post shows what
-changes in the plan, where the new operator helps, and where it does not.
-
-`PartitionedTopKExec` is a specialized operator that holds just the top K
-rows for each distinct partition key in a hash map of bounded heaps. It
-reads the unsorted input once: each row goes into its group's heap, which
-keeps the best K rows according to the `ORDER BY` keys and evicts the rest.
-It emits the surviving rows grouped by partition and ordered within each
-partition — exactly the shape the window operator needs to assign row
-numbers. The full input is still read; only the sort is replaced
-([source][partitioned-topk-source]).
-
-With the flag enabled, the plan for the query above becomes (abridged):
-
-<div class="text-center">
-<img src="/blog/images/topk-per-partition/new-query-plan.svg" class="img-fluid"
-     alt="New plan, read from bottom to top. Scan sales, keep the five highest-revenue rows per category, repartition by category, number the surviving rows, and project the result." />
-</div>
+With the new operator, the plan for the query above becomes (abridged):
 
 ```text
 ProjectionExec
-  BoundedWindowAggExec: ROW_NUMBER() PARTITION BY [category] ORDER BY [revenue DESC]
+  PartitionedTopKExec: fn=row_number, fetch=3, partition=[category], order=[revenue DESC], emit=[rn]
     RepartitionExec: partitioning=Hash([category], ...)
-      PartitionedTopKExec: fn=row_number, fetch=5, partition=[category], order=[revenue DESC]
-        DataSourceExec
+      DataSourceExec
 ```
 
-The `SortExec` and the `FilterExec` are gone: the operator feeds the window
-operator only the surviving rows, already grouped and ordered.
+<div class="text-center">
+<img src="/blog/images/topk-per-partition/new-query-plan.svg" class="img-fluid"
+     alt="New plan, read from bottom to top. Scan sales and hash repartition by category. PartitionedTopKExec keeps the three highest-revenue rows per category and emits their row numbers as rn. ProjectionExec returns the requested columns." />
+</div>
 
-With `K = 3` and the input:
+The hash repartition brings all rows for each category together.
+`PartitionedTopKExec` then supplies the top three rows and their row numbers
+directly to `ProjectionExec`.
+
+For example using our previous example, given the unsorted input like 
 
 ```text
 category | revenue
 ---------|--------
 books    |  100
-toys     |   50
+magazines     |   50
 books    |  200
-toys     |  150
+magazines     |  150
 books    |  300
 books    |  400
 ```
 
-the operator keeps two heaps: `books` retains `{400, 300, 200}` and evicts
-`100`; `toys` retains `{150, 50}`.
+The operator keeps two heaps: `books` retains `{400, 300, 200}` and evicts or
+skips and values lower than that, such as {100}. Similarly the heap for
+`magazines` retains `{150, 50}`.
+
+TODO IMAGE HERE
 
 Computational complexity changes from **O(N log N)** time and **O(N)**
 memory (the sort) to **O(N log K)** time and **O(K × P × row_size)** memory
@@ -269,11 +258,10 @@ As of DataFusion 56.0.0 (released November 2026):
 ## Acknowledgements
 
 This feature was implemented by [@SubhamSinghal] across a long series of
-patches, with reviews from [@2010YOUY01] and [@kosiew]. [@jayzhan211] drove
+PRs, with reviews from [@2010YOUY01] and [@kosiew]. [@jayzhan211] drove
 the memory optimizations, and further contributions came from
 [@saadtajwar], [@stuhood], [@viirya], and [@zhuqi-lucas]. The original
-feature request was filed in 2023 ([#6899]), and the draft this post is based
-on was written by [@alamb] for the DataFusion 55 announcement.
+feature request was filed in 2023 ([#6899]).
 
 ## Get Involved
 
@@ -299,11 +287,11 @@ on was written by [@alamb] for the DataFusion 55 announcement.
 - Enabled by default in 57: [#27197] / EPIC [#24608]
 - This post's ticket: [#27233]
 
-## Full Original Plan
+## Appendix 1: Generalized Parallel Window Function Evaluation 
 
-This example illustrates how DataFusion parallelizes the evaluation of window
-functions in the general case. The data is repartitioned to multiple cores using
-the `RepartitionExec` operator, and each core sorts and  evaluates the window
+This example illustrates how DataFusion parallelizes the evaluation of arbitrary
+window functions. The data is first repartitioned to multiple cores using the
+`RepartitionExec` operator, and each core sorts and  evaluates the window
 function on its portion the data
 
 ```sql
@@ -332,8 +320,7 @@ WHERE rn <= 3;
 
 The resulting plan is as follows (read it from the bottom to the top).
 
-```
-
+```sql
 physical_plan
 ┌───────────────────────────┐
 │       ProjectionExec      │
@@ -405,6 +392,72 @@ physical_plan
 └───────────────────────────┘
 ```
 
+## Appendix 2: Specialized Top-K Per Partition Operator
+
+Using the same setup and query as in Appendix 1, but with the optimization enabled, the plan becomes:
+```sql
+SET datafusion.optimizer.enable_window_topn = true;
+````
+
+```sql
+physical_plan
+┌───────────────────────────┐
+│       ProjectionExec      │
+│    --------------------   │
+│     category: category    │
+│      revenue: revenue     │
+│                           │
+│            rn:            │
+│ row_number() PARTITION BY │
+│ [sales.category] ORDER BY │
+│     [sales.revenue DESC   │
+│     NULLS FIRST, sales    │
+│  .sale_id ASC NULLS LAST] │
+│   RANGE BETWEEN UNBOUNDED │
+│    PRECEDING AND CURRENT  │
+│             ROW           │
+│                           │
+│      sale_id: sale_id     │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│    PartitionedTopKExec    │   <-- NEW operator that keeps the top K rows 
+│    --------------------   │       per partition
+│           emit:           │
+│ [row_number() PARTITION BY│
+│   [sales.category] ORDER  │
+│   BY [sales.revenue DESC  │
+│     NULLS FIRST, sales    │
+│     .sale_id ASC NULLS    │
+│     LAST] RANGE BETWEEN   │
+│     UNBOUNDED PRECEDING   │
+│      AND CURRENT ROW]     │
+│                           │
+│          fetch: 3         │
+│       fn: row_number      │
+│                           │
+│           order:          │
+│ [revenue@2 DESC, sale_id@0│
+│       ASC NULLS LAST]     │
+│                           │
+│         partition:        │
+│        [category@1]       │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│      RepartitionExec      │   <--- this operator splits the input across
+│    --------------------   │        into 16 distinct target_partitions across
+│ partition_count(in->out): │        16 cores (as before)
+│          16 -> 16         │
+│                           │
+│    partitioning_scheme:   │
+│   Hash([category@1], 16)  │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│       DataSourceExec      │
+│    --------------------   │
+│         files: 16         │
+│      format: parquet      │
+└───────────────────────────┘
+```
 
 
 
@@ -412,6 +465,10 @@ physical_plan
 functions, the [planner][window-planner] finds the minimum number of sort operations
 required, including recognizing when one window's sort key is a prefix of another's
 to reuse the same ordering. 
+
+<a id="footnote2"></a><sup>[2](#fn2)</sup> In this post, we use **N**
+to mean the number of input rows, **P** the number of distinct partitions (groups)
+and **K** the number of rows kept per group (3 in the example query).
 
 [cao-window-functions]: https://www.vldb.org/pvldb/vol5/p1244_yucao_vldb2012.pdf#page=2
 [window-evaluation]: https://datafusion.apache.org/blog/2025/04/19/user-defined-window-functions/#how-datafusion-evaluates-window-functions-quickly
