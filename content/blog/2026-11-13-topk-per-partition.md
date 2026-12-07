@@ -213,6 +213,9 @@ the rank column to an integer literal. Other window queries continue to use the
 default sort-based plan. You can find detailed information of the conditions it
 is used in the [window_topn.rs][window-topn-source] optimizer rule source code.
 
+
+
+
 ## Performance
 
 Here is how much faster the new operator is. I re-ran the [h2o group-by]
@@ -244,42 +247,28 @@ recommends it for low-cardinality window partition keys.
      [#25968]) but nothing identified as fixing the regression at high window partition counts, so the post reports the measured 55.2.0 crossover and does
      not claim a 56 fix. Please confirm. -->
 
-## Status
 
-As of DataFusion 56.0.0 (released November 2026):
-
-- `ROW_NUMBER`, `RANK`, and `DENSE_RANK` are all supported ([#23869]
-  extended the rewrite to `DENSE_RANK` in 56), opt-in via
-  `datafusion.optimizer.enable_window_topn`.
-- The optimization is still **off by default** in 56.
-- It will be **enabled by default in DataFusion 57**: [#27197] flipped the
-  default (merged after the 56.0.0 branch cut), and the
-  [enable-by-default EPIC][#24608] is closed.
-
-## Remaining Work
-
-- [Further Top-K optimizations for window partitions][#24060] — the umbrella issue
-  for the remaining improvements, with links to the individual tickets.
-
-## Acknowledgements
+## Acknowledgements and Future Work
 
 This feature was implemented by [@SubhamSinghal] across a long series of
 PRs, with reviews from [@2010YOUY01] and [@kosiew]. [@jayzhan211] drove
 the memory optimizations, and further contributions came from
-[@saadtajwar], [@stuhood], [@viirya], and [@zhuqi-lucas]. The original
-feature request was filed in 2023 ([#6899]).
+[@saadtajwar], [@stuhood], [@viirya], and [@zhuqi-lucas]. 
+
+The original feature request was filed in 2023 ([#6899]) and we have collected a
+list of [Further Top-K optimizations for window partitions][#24060] for the
+remaining improvements.
+
 
 ## Get Involved
 
-- **Try it out**: run your "top N per group" queries with
-  `datafusion.optimizer.enable_window_topn = true` on DataFusion 56 and
-  compare `EXPLAIN ANALYZE` output. If you see a regression with many window
-  partitions, please report it.
-- **Work on a [good first issue](https://github.com/apache/datafusion/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)**,
-  or pick up one of the [remaining work](#remaining-work) items.
-- Learn more by visiting the [DataFusion](https://datafusion.apache.org/index.html) project page, and join the
-  conversation on [GitHub](https://github.com/apache/datafusion/) or
-  [Slack or Discord](https://datafusion.apache.org/contributor-guide/communication.html).
+If you want to help, try running your queries on DataFusion 56 using
+`datafusion.optimizer.enable_window_topn = true` and tell us how it goes. If you
+see a regression please report it.
+
+As always, we invite you to learn more by visiting the [DataFusion](https://datafusion.apache.org/index.html) project page, and join the
+conversation on [GitHub](https://github.com/apache/datafusion/) or
+[Slack or Discord](https://datafusion.apache.org/contributor-guide/communication.html).
 
 ## References
 
@@ -472,7 +461,8 @@ shard data for different purposes, so overlap in terminology is almost inevitabl
 In this post, a **window partition** is the set of rows with the same SQL `PARTITION BY` values.
 In our example, all books form one window partition and all magazines form another.
 An **execution partition** is a stream of data that a DataFusion operator can
-process independently, and is controlled by the `target_partitions` settings.  
+process independently. The [`target_partitions` setting][target-partitions]
+controls how many execution partitions DataFusion aims to use.
 On a 16 core machine, DataFusion by default uses 16 execution partitions, and each execution partition is processed independently on a separate core.
 
 <a id="footnote2"></a><sup>[2](#fn2)</sup> When a query has multiple window
@@ -493,6 +483,7 @@ and **K** the number of rows requested per window partition (3 in the example qu
 [top-k]: https://datafusion.apache.org/blog/2025/09/10/dynamic-filters/#background-topk-and-dynamic-filters
 [ordering-analysis]: https://datafusion.apache.org/blog/2025/03/11/ordering-analysis/
 [window-planner]: https://github.com/apache/datafusion/blob/56.0.0/datafusion/expr/src/logical_plan/builder.rs#L714-L743
+[target-partitions]: https://datafusion.apache.org/user-guide/configs.html#:~:text=datafusion.execution.target_partitions
 [datafusion.optimizer.enable_window_topn]: https://datafusion.apache.org/user-guide/configs.html
 [partitioned-topk-source]: https://github.com/apache/datafusion/blob/main/datafusion/physical-plan/src/sorts/partitioned_topk.rs
 [window-topn-source]: https://github.com/apache/datafusion/blob/main/datafusion/physical-optimizer/src/window_topn.rs
