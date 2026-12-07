@@ -77,14 +77,15 @@ magazines |     100 |  4 |
 magazines |     100 |  ... |
 
 
-This example hints at the potential optimization: minimize sorting / ordering
-work on rows that are discarded, similarly to the Top-K optimization (see blog post XXXX). This is even more important when there are a
-large number of rows in each group (e.g. 10,000 books) compared to the number
-kept (3).
+This example points toward the key optimization: minimize work for rows that are 
+discarded. Rather than sorting all 10,000 books, it is far more efficient to just keep
+track of the current top 3, very similarly to the [Top-K optimization][top-k]
+for `ORDER BY ... LIMIT`. The difference in this case is that we must track the top
+items in each distinct `category`.
 
-In the rest of this post, we refer to **N** as the number of input rows, **P**
-as the number of distinct groups (partitions), and **K** is the number of rows
-kept per group — 3 in the query above.
+In the rest of this post, we use **N** to mean the number of input rows, **P**
+the number of distinct groups (partitions), and **K** the number of rows
+kept per group (3 in the query above).
 
 Prior to version 56, DataFusion evaluated queries like this by sorting all the 
 rows and filtering all but the top `N`. DataFusion now has a specialized
@@ -292,6 +293,7 @@ to reuse the same ordering.
 [window-evaluation]: https://datafusion.apache.org/blog/2025/04/19/user-defined-window-functions/#how-datafusion-evaluates-window-functions-quickly
 [row-number-source]: https://github.com/apache/datafusion/blob/56.0.0/datafusion/functions-window/src/row_number.rs#L115-L144
 [external-sort]: https://github.com/apache/datafusion/blob/56.0.0/datafusion/physical-plan/src/sorts/sort.rs#L131-L149
+[top-k]: https://datafusion.apache.org/blog/2025/09/10/dynamic-filters/#background-topk-and-dynamic-filters
 [ordering-analysis]: https://datafusion.apache.org/blog/2025/03/11/ordering-analysis/
 [window-planner]: https://github.com/apache/datafusion/blob/56.0.0/datafusion/expr/src/logical_plan/builder.rs#L714-L743
 [datafusion.optimizer.enable_window_topn]: https://datafusion.apache.org/user-guide/configs.html
