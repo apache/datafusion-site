@@ -136,7 +136,7 @@ alt="Four rows through the job without Comet. The file on each end is columnar, 
 
 ## How Comet executes the job
 
-Comet keeps Spark's stages, tasks and shuffle files. What changes is the unit of work. The data stays an Arrow batch of up to 8,192 rows (`spark.comet.batchSize`) from the Parquet decoder to the shuffle file and back, and each operator makes one pass per column in Rust. With the native Iceberg write turned on, the data stays in Arrow all the way into the output Parquet file.
+Comet keeps Spark's stages, tasks and shuffle files. What changes is the unit of work. From the Parquet decoder to the final aggregate, the data stays in Arrow's columnar format: in memory as Arrow batches of up to 8,192 rows (`spark.comet.batchSize`), and in the shuffle files as compressed Arrow IPC streams. It is never converted to rows, and each operator makes one pass per column in Rust. With the native Iceberg write turned on, the data stays in Arrow all the way into the output Parquet file.
 
 1. **Scan: `CometIcebergNativeScan`.** On the driver, iceberg-java still plans the scan. Comet takes the planned `FileScanTask`s and puts them into its native plan, where iceberg-rust's `ArrowReader` decodes the Parquet column chunks into Arrow arrays in Rust. This is the integration that Matt Butrovich describes on the [Apache Iceberg blog](https://iceberg.apache.org/blog/accelerating-iceberg-rust-development-with-datafusion-comet/). Like iceberg-java's reader, it skips row groups by their statistics, but it goes one step further and filters the rows themselves while decoding. So only the 341,948,854 matching rows leave the scan, not 600 million.
 2. **Filter and projection: `CometFilter`, `CometProject`.** A predicate runs over a whole column and yields a boolean array, and a filter kernel then copies the surviving values column by column. In this job, the scan has already done this work: `CometFilter` receives 342 million rows, keeps all of them, and takes 0.3 seconds across all tasks. The decimal math works column in, column out, on `Decimal128` arrays – one 16-byte integer per value, with no objects.
@@ -152,10 +152,10 @@ Comet keeps Spark's stages, tasks and shuffle files. What changes is the unit of
 src="/blog/images/comet-spark-comparison/04-comet-plan.svg"
 width="100%"
 class="img-fluid"
-alt="Spark + Comet: the same stages and the same shuffle files as in Figure 1, with Arrow batches from the source file to the target file. With the native Iceberg write turned on, no step runs once per row."
+alt="Spark + Comet: the same stages and the same shuffle files as in Figure 1, with the data in Arrow format from the source file to the target file. With the native Iceberg write turned on, no step runs once per row."
 />
 </a>
-<figcaption><b>Figure 4</b>: Spark + Comet: the same stages and the same shuffle files as in Figure 1, with Arrow batches from the source file to the target file. With the native Iceberg write turned on, no step runs once per row.</figcaption>
+<figcaption><b>Figure 4</b>: Spark + Comet: the same stages and the same shuffle files as in Figure 1, with the data in Arrow format from the source file to the target file. With the native Iceberg write turned on, no step runs once per row.</figcaption>
 </figure>
 
 <figure>
