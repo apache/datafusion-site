@@ -206,7 +206,7 @@ follows:<sup id="fn4">[4](#footnote4)</sup>
 | Optimized | `O(N log K)` | `O(K × P × row_size)`<sup id="fn6">[6](#footnote6)</sup> |
 
 
-## Enabling the Specialized Plan
+## Using the Optimization
 
 This optimization is enabled by default in DataFusion 57 as it now improves
 performance in all cases. In DataFusion 55 and 56 the optimization is off by
@@ -222,9 +222,6 @@ The rewrite applies when the ranking function is `ROW_NUMBER`, `RANK`, or
 the rank column to an integer literal. Other window queries continue to use the
 default sort-based plan. You can find detailed information of the conditions it
 is used in the [window_topn.rs][window-topn-source] optimizer rule source code.
-
-
-
 
 ## Performance
 
@@ -258,19 +255,18 @@ recommends it for low-cardinality window partition keys.
      not claim a 56 fix. Please confirm. -->
 
 
-## Acknowledgements and Future Work
+## Acknowledgements
 
 This feature was implemented by [@SubhamSinghal] across a long series of
 PRs, with reviews from [@2010YOUY01] and [@kosiew]. [@jayzhan211] drove
 the memory optimizations, and further contributions came from
 [@saadtajwar], [@stuhood], [@viirya], and [@zhuqi-lucas]. 
 
+## Future Work and Get Involved
+
 The original feature request was filed in 2023 ([#6899]) and we have collected a
 list of [Further Top-K optimizations for window partitions][#24060] for the
 remaining improvements.
-
-
-## Get Involved
 
 If you want to help, try running your queries on DataFusion 56 using
 `datafusion.optimizer.enable_window_topn = true` and tell us how it goes. If you
@@ -279,18 +275,6 @@ see a regression please report it.
 As always, we invite you to learn more by visiting the [DataFusion](https://datafusion.apache.org/index.html) project page, and join the
 conversation on [GitHub](https://github.com/apache/datafusion/) or
 [Slack or Discord](https://datafusion.apache.org/contributor-guide/communication.html).
-
-## References
-
-- Original feature request (2023): [#6899]
-- Introducing `PartitionedTopKExec` and the `WindowTopN` rule (`ROW_NUMBER`): [#21479]
-- `RANK` support: [#22885]
-- `DENSE_RANK` support: [#23869]
-- Shared encoder and memory reservation across window partitions: [#23096]
-- `RANK` memory from O(input) to O(K + ties): [#24591]
-- Emit the rank column from the operator: [#26133]
-- Enabled by default in 57: [#27197] / EPIC [#24608]
-- This post's ticket: [#27233]
 
 ## Appendix 1: Generalized Parallel Window Function Evaluation 
 
