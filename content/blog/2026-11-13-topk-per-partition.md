@@ -162,9 +162,8 @@ The hash repartition sends every row for a category to the same execution partit
 `PartitionedTopKExec` then supplies the top three rows and their row numbers
 directly to `ProjectionExec`.
 
-Here are some of the same sales rows in the order they might arrive. Rows for
-the 10,000 books are interleaved with magazine sales, and the revenues can
-arrive in any order:
+Using our previous example, if the input arrived with the 10,000 books 
+interleaved with magazine sales:
 
 | category  | revenue |
 |-----------|--------:|
@@ -197,9 +196,12 @@ for books and 400, 300, and 200 for magazines, matching the earlier table.
      alt="Each category maps to its own heap. Books retains 200, 250, and 300 after 300 evicts 100. Magazines retains 200, 300, and 400. Both heaps have 200 at the root." />
 </div>
 
-Computational complexity changes from **O(N log N)** time and **O(N)**
-memory (the sort) to **O(N log K)** time and **O(K × P × row_size)** memory
-(up to K retained rows for each of the P window partitions).
+If you enjoy complexity analysis, this approach changes the computational complexity
+
+| Category | Time | Memory | Memory notes |
+| --- | --- | --- | --- |
+| Original plan | `O(N log N)` | `O(N)`  | Sorting keeps all rows in memory |
+| Optimized plan | `O(N log K)` | `O(K × P × row_size)` | Retain up to `K` rows for `P` window partitions).
 
 The rewrite applies to the three SQL ranking functions — `ROW_NUMBER`,
 `RANK`, and `DENSE_RANK` — each with slightly different bookkeeping:
