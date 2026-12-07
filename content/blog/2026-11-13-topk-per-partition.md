@@ -180,7 +180,7 @@ skips and values lower than that, such as {100}. Similarly the heap for
 
 <div class="text-center">
 <img src="/blog/images/topk-per-partition/map-of-heaps.svg" class="img-fluid"
-     alt="A hash map points each category to a min-heap of up to three revenues. The books heap has root 200 and children 400 and 300. Inserting 400 evicted 100. The magazines heap has root 50 and one child, 150." />
+     alt="Inside PartitionedTopKExec, each category maps to a heap of up to three entries. Each entry holds a revenue sort key and a reference to a stored row. The books heap has root 200 and children 400 and 300. Inserting 400 evicted 100. The magazines heap has root 50 and one child, 150." />
 </div>
 
 Computational complexity changes from **O(N log N)** time and **O(N)**
