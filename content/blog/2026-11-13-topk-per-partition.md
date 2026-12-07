@@ -101,12 +101,6 @@ In the example above, this means sorting by `(category ASC, revenue DESC)`
 keeps each window partition's rows together and orders them by descending revenue. [`ROW_NUMBER()`][row-number-source] then simply
 generates an incrementing value starting at 1 within each category.
 
-This strategy works for any sort based window function and performs well as it
-1) reuses DataFusion's highly optimized concurrent repartitioning and sorting (see section , 
-2) avoids sorting entirely with pre-sorted inputs as 
-described in [a previous post][ordering-analysis], and
-3) works for arbitrary sized inputs as it uses DataFusion's optimized [external sort][external-sort].  
-
 The plan for the query above looks like this 
 
 ```text
@@ -134,16 +128,23 @@ Many operators in this plan do work that subsequent operators discard. In partic
 So for example, if the input `N` = 10 million rows, 1,000 window partitions, and `K = 3`, the plan sorts
 all 10 million rows to keep 3,000.<sup id="fn3">[3](#footnote3)</sup>
 
+This strategy works for any sort based window function and performs well as it
+1) reuses DataFusion's highly optimized concurrent repartitioning and sorting (see section ,
+2) avoids sorting entirely with pre-sorted inputs as
+   described in [a previous post][ordering-analysis], and
+3) works for arbitrary sized inputs as it uses DataFusion's optimized [external sort][external-sort].
+
 ## Specialized Plan
 
 DataFusion now has a specialized operator for this pattern called
 [`PartitionedTopKExec`][partitioned-topk-source], which reads the unsorted input
 only once, keeping a bounded heap of up to `K` rows per window partition in a
-hash map. It emits each window partition’s surviving rows in descending revenue order,
-assigning row numbers as it generates output
-([#26133]).
+hash map. It emits each window partition’s surviving rows in descending revenue
+order, assigning row numbers as it generates output ([#26133]). The operator can
+be used for  `ROW_NUMBER`, `RANK`, and `DENSE_RANK`, though the bookkeeping
+for each differs slightly.
 
-With the new operator, the plan for the query above becomes (abridged):
+With the new operator, the plan for the query above becomes:
 
 ```text
 ProjectionExec
@@ -162,14 +163,15 @@ The hash repartition sends every row for a category to the same execution partit
 `PartitionedTopKExec` then supplies the top three rows and their row numbers
 directly to `ProjectionExec`.
 
-Using our previous example, if the input arrived with the 10,000 books 
+Using our previous example, the input can arrive with the 10,000 books 
 interleaved with magazine sales:
 
-| category  | revenue |
-|-----------|--------:|
+| category  | revenue | notes |
+|-----------|--------:| ---- | 
 | books     |     100 |
 | magazines |     100 |
 | books     |     250 |
+| …         |       … |
 | magazines |     300 |
 | books     |     200 |
 | magazines |     100 |
@@ -177,40 +179,35 @@ interleaved with magazine sales:
 | books     |     300 |
 | magazines |     400 |
 | books     |     150 |
+| …         |       … |
 | magazines |      90 |
 | books     |      50 |
 | magazines |      80 |
-| books     |      20 |
-| magazines |      60 |
 | …         |       … |
 
-When the book with revenue 300 arrives, the books heap already holds 100, 250,
-and 200. The operator replaces 100, the smallest retained revenue, with 300.
-It can then skip the book with revenue 150 because the smallest retained value
-is now 200. Magazine sales compete only with other magazines in their own heap.
-After all rows have been read, the operator emits revenues 300, 250, and 200
-for books and 400, 300, and 200 for magazines, matching the earlier table.
+As each new `book` value arrives, the operator compares its `sales` value to the
+smallest value in the heap for that category. If it is larger, it evicts the
+smallest value and adds the new value to the heap. If it is smaller, it discards
+the new value. The same thing happens to `magazine` sales, but in a separate
+heap. When all input has been read, the heaps contain the top 3 values for each
+category, and the operator emits them in descending order with their row
+numbers.
+
 
 <div class="text-center">
 <img src="/blog/images/topk-per-partition/map-of-heaps.svg" class="img-fluid"
      alt="Each category maps to its own heap. Books retains 200, 250, and 300 after 300 evicts 100. Magazines retains 200, 300, and 400. Both heaps have 200 at the root." />
 </div>
 
-If you enjoy complexity analysis, this approach changes the computational complexity
 
-| Category | Time | Memory | Memory notes |
-| --- | --- | --- | --- |
-| Original plan | `O(N log N)` | `O(N)`  | Sorting keeps all rows in memory |
-| Optimized plan | `O(N log K)` | `O(K × P × row_size)` | Retain up to `K` rows for `P` window partitions).
+If you appreciate algorithmic complexity analysis, the improvements are as
+follows:<sup id="fn4">[4](#footnote4)</sup>
 
-The rewrite applies to the three SQL ranking functions — `ROW_NUMBER`,
-`RANK`, and `DENSE_RANK` — each with slightly different bookkeeping:
-`ROW_NUMBER` keeps up to K rows per window partition, `RANK` must also retain rows
-tied with the row at the boundary (so a query can legitimately return more
-than K rows per window partition), and `DENSE_RANK` tracks distinct order-by values
-rather than rows. As of DataFusion 56 the operator also emits the rank
-column itself ([#26133]), so the window operator can leave the plan
-entirely.
+|           | Time         | Memory |
+|-----------|--------------|--------|
+| Original  | `O(N log N)` | `O(N)`<sup id="fn5">[5](#footnote5)</sup> |
+| Optimized | `O(N log K)` | `O(K × P × row_size)`<sup id="fn6">[6](#footnote6)</sup> |
+
 
 ## Enabling the Specialized Plan
 
@@ -489,6 +486,14 @@ to reuse the same ordering.
 <a id="footnote3"></a><sup>[3](#fn3)</sup> In this post, we use **N**
 to mean the number of input rows, **P** the number of window partitions,
 and **K** the number of rows requested per window partition (3 in the example query).
+
+<a id="footnote4"></a><sup>[4](#fn4)</sup> As in any database system, turning a
+better algorithm into faster queries takes careful engineering.
+
+<a id="footnote5"></a><sup>[5](#fn5)</sup> An in-memory sort keeps all `N` input rows.
+
+<a id="footnote6"></a><sup>[6](#fn6)</sup> For `ROW_NUMBER()`, the operator retains
+up to `K` rows for each of the `P` window partitions.
 
 [cao-window-functions]: https://www.vldb.org/pvldb/vol5/p1244_yucao_vldb2012.pdf#page=2
 [leis-window-functions]: https://www.vldb.org/pvldb/vol8/p1058-leis.pdf#page=4 "Efficient Processing of Window Functions in Analytical SQL Queries"
