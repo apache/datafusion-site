@@ -64,20 +64,20 @@ Semantically, this query
 For example, given two window partitions (`category = 'books'` and `category =
 'magazines'`) here are the rows that are returned after the filter:
 
-| category  | revenue |    rn | returned? |
-|-----------|--------:|------:|-----------|
-| books     |     300 |     1 | ✅        |
-| books     |     250 |     2 | ✅        |
-| books     |     200 |     3 | ✅        |
-| books     |     150 |     4 |           |
-| books     |     100 |     5 |           |
-| books     |      50 |   ... |           |
-| books     |      20 | 10000 |           |
-| magazines |     400 |     1 | ✅        |
-| magazines |     300 |     2 | ✅        |
-| magazines |     200 |     3 | ✅        |
-| magazines |     100 |     4 |           |
-| magazines |     100 |   ... |           |
+| category    | revenue |      rn | returned? |
+|-------------|--------:|--------:|-----------|
+| `books`     |   `300` |     `1` | ✅        |
+| `books`     |   `250` |     `2` | ✅        |
+| `books`     |   `200` |     `3` | ✅        |
+| `books`     |   `150` |     `4` |           |
+| `books`     |   `100` |     `5` |           |
+| `books`     |    `50` |     ... |           |
+| `books`     |    `20` | `10000` |           |
+| `magazines` |   `400` |     `1` | ✅        |
+| `magazines` |   `300` |     `2` | ✅        |
+| `magazines` |   `200` |     `3` | ✅        |
+| `magazines` |   `100` |     `4` |           |
+| `magazines` |   `100` |     ... |           |
 
 This example shows the key observation: only the top rows per window partition
 are needed, and the rest are discarded. Rather than sort all 10,000 books, it is
@@ -125,8 +125,9 @@ Many operators in this plan do work that subsequent operators discard. In partic
   discarded.
 - `FilterExec` evaluates `rn <= 5` for all rows
 
-So for example, if the input `N` = 10 million rows, 1,000 window partitions, and `K = 3`, the plan sorts
-all 10 million rows to keep 3,000.<sup id="fn3">[3](#footnote3)</sup>
+So for example, if the input `N` = 10 million rows, 1,000 window partitions, and
+`K = 3`, the plan sorts and numbers all 10 million rows to keep 3,000.<sup
+id="fn3">[3](#footnote3)</sup>
 
 This strategy works for any sort based window function and performs well as it
 1) reuses DataFusion's highly optimized concurrent repartitioning and sorting (see section ,
@@ -153,7 +154,6 @@ ProjectionExec
       DataSourceExec
 ```
 Again, visually:
-
 <div class="text-center">
 <img src="/blog/images/topk-per-partition/new-query-plan.svg" class="img-fluid"
      alt="New plan, read from bottom to top. Scan sales and hash repartition by category. PartitionedTopKExec keeps the three highest-revenue rows per category and emits their row numbers as rn. ProjectionExec returns the requested columns." />
@@ -163,35 +163,32 @@ The hash repartition sends every row for a category to the same execution partit
 `PartitionedTopKExec` then supplies the top three rows and their row numbers
 directly to `ProjectionExec`.
 
-Using our previous example, the input can arrive with the 10,000 books 
-interleaved with magazine sales:
+In our previous example, the input can arrive with the 10,000 books interleaved
+with magazine sales. As each new `book` value arrives, the operator compares its
+`sales` value to the smallest value in the heap for that category. If the new
+value is larger, the smallest value in the heap is evicted and the new value
+added. If the new value is smaller, the new value is discarded. The same thing
+happens in a separate heap for `magazine` sales. Once all input has been
+processed, the heaps contain at most the top 3 values for each category, and the
+operator emits them in descending order along with their row numbers.
 
-| category  | revenue | notes |
-|-----------|--------:| ---- | 
-| books     |     100 |
-| magazines |     100 |
-| books     |     250 |
-| …         |       … |
-| magazines |     300 |
-| books     |     200 |
-| magazines |     100 |
-| magazines |     200 |
-| books     |     300 |
-| magazines |     400 |
-| books     |     150 |
-| …         |       … |
-| magazines |      90 |
-| books     |      50 |
-| magazines |      80 |
-| …         |       … |
-
-As each new `book` value arrives, the operator compares its `sales` value to the
-smallest value in the heap for that category. If it is larger, it evicts the
-smallest value and adds the new value to the heap. If it is smaller, it discards
-the new value. The same thing happens to `magazine` sales, but in a separate
-heap. When all input has been read, the heaps contain the top 3 values for each
-category, and the operator emits them in descending order with their row
-numbers.
+| category    | revenue | `books` heap actions                        |
+|-------------|--------:|---------------------------------------------|
+| `books`     |   `100` | Keep; Heap = `[100]`                        |
+| `magazines` |   `100` |                                             |
+| `books`     |   `250` | Keep;  Heap = `[100, 250]`                  |
+| `magazines` |   `300` |                                             |
+| `books`     |   `200` | Keep; Heap = `[100, 200, 250]`              |
+| `magazines` |   `100` |                                             |
+| `magazines` |   `200` |                                             |
+| `books`     |   `300` | Keep; evict `100`; Heap = `[200, 250, 300]` |
+| `magazines` |   `400` |                                             |
+| `books`     |   `150` | Discard (lower than current top 3)          |
+| …           |       … |                                             |
+| `magazines` |    `90` |                                             |
+| `books`     |    `50` | Discard (lower than current top 3)          |
+| `magazines` |    `80` |                                             |
+| …           |       … |                                             |
 
 
 <div class="text-center">
@@ -203,9 +200,9 @@ numbers.
 If you appreciate algorithmic complexity analysis, the improvements are as
 follows:<sup id="fn4">[4](#footnote4)</sup>
 
-|           | Time         | Memory |
-|-----------|--------------|--------|
-| Original  | `O(N log N)` | `O(N)`<sup id="fn5">[5](#footnote5)</sup> |
+|           | Time         | Memory                                                   |
+|-----------|--------------|----------------------------------------------------------|
+| Original  | `O(N log N)` | `O(N)`<sup id="fn5">[5](#footnote5)</sup>                |
 | Optimized | `O(N log K)` | `O(K × P × row_size)`<sup id="fn6">[6](#footnote6)</sup> |
 
 
