@@ -88,24 +88,26 @@ items for each distinct `category`.
 ## The Default Plan Sorts Everything
 
 DataFusion optimizes [sort-based window function evaluation][window-evaluation]
-using the technique described [Cao et al. (VLDB 2012)][cao-window-functions]. It sorts
-the input on a single key made up of the `PARTITION BY` expressions followed by
-the `ORDER BY` expressions.<sup id="fn1">[1](#footnote1)</sup> 
+using the techniques from [Cao et al. (VLDB 2012)][cao-window-functions]. It
+sorts the input on a single key made up of the `PARTITION BY` expressions
+followed by the `ORDER BY` expressions.<sup id="fn1">[1](#footnote1)</sup>  and
+then evaluates the window function within each partition, using hash
+partitioning to parallelize the work across threads as described in [XXX paper from leis et al about hyper window functions]
 
-In our example above, this means sorting by `(category ASC, revenue DESC)` which
+In the example above, this means sorting by `(category ASC, revenue DESC)` which
 puts each category's rows together, and then within each category the rows are
 ordered highest revenue first. [`ROW_NUMBER()`][row-number-source] then simply
 generates an incrementing value starting at 1 within each category.
 
 This strategy works for any sort based window function and performs well as it
-reuses DataFusion's highly optimized concurrent sorting, as well as optimizing
-sorting out entirely when the input already has the required ordering as
+1. reuses DataFusion's highly optimized concurrent repartitioning and sorting (see section , 
+2. optimizes sortig entirely with pre-sorted inputs as 
 described in [Using Ordering for Better Plans in Apache
-DataFusion][ordering-analysis]. This technique also works for arbitrary sized
+DataFusion][ordering-analysis] and 3. works for arbitrary sized
 inputs via DataFusion's [external sort][external-sort], which spills to disk
-when the input exceeds the available memory
+when the input exceeds the available memory.  
 
-The plan for the query above looks like this:
+The plan for the query above looks like this 
 
 ```text
 ProjectionExec
@@ -114,6 +116,11 @@ ProjectionExec
       SortExec: expr=[category ASC, revenue DESC]
         DataSourceExec
 ```
+
+<div class="text-center">
+<img src="/blog/images/topk-per-partition/original-query-plan.svg" class="img-fluid"
+     alt="Original plan, read from bottom to top. Scan sales, sort all rows by category and descending revenue, number every row within its category, keep rows with rn ≤ 5, and project the result." />
+</div>
 
 Each stage does work on rows the filter later throws away:
 
@@ -150,6 +157,11 @@ numbers. The full input is still read; only the sort is replaced
 
 With the flag enabled, the plan for the query above becomes (abridged):
 
+<div class="text-center">
+<img src="/blog/images/topk-per-partition/new-query-plan.svg" class="img-fluid"
+     alt="New plan, read from bottom to top. Scan sales, keep the five highest-revenue rows per category, repartition by category, number the surviving rows, and project the result." />
+</div>
+
 ```text
 ProjectionExec
   BoundedWindowAggExec: ROW_NUMBER() PARTITION BY [category] ORDER BY [revenue DESC]
@@ -160,10 +172,6 @@ ProjectionExec
 
 The `SortExec` and the `FilterExec` are gone: the operator feeds the window
 operator only the surviving rows, already grouped and ordered.
-
-<!-- TODO(alamb): diagram of the two plans (the sort-based plan above and
-     this PartitionedTopKExec plan). Site convention is SVG images under
-     /blog/images/<slug>/, as in the sort-pushdown post. -->
 
 With `K = 3` and the input:
 
@@ -290,6 +298,115 @@ on was written by [@alamb] for the DataFusion 55 announcement.
 - Emit the rank column from the operator: [#26133]
 - Enabled by default in 57: [#27197] / EPIC [#24608]
 - This post's ticket: [#27233]
+
+## Full Original Plan
+
+This example illustrates how DataFusion parallelizes the evaluation of window
+functions in the general case. The data is repartitioned to multiple cores using
+the `RepartitionExec` operator, and each core sorts and  evaluates the window
+function on its portion the data
+
+```sql
+-- Write sales.parquet with 100 categories, 10,000 rows per category.
+COPY (
+    SELECT value AS sale_id,
+           value % 100 AS category,
+           (value * 7919) % 1000003 AS revenue
+    FROM generate_series(1, 1000000)
+) TO 'sales.parquet' STORED AS PARQUET;
+
+CREATE EXTERNAL TABLE sales STORED AS PARQUET LOCATION 'sales.parquet';
+
+-- Force standard sort-based plan for window functions, not the new PartitionedTopKExec.
+SET datafusion.optimizer.enable_window_topn = false;
+
+EXPLAIN SELECT category, revenue, sale_id, rn
+FROM (
+    SELECT *, ROW_NUMBER() OVER (
+        PARTITION BY category ORDER BY revenue DESC, sale_id
+    ) AS rn
+    FROM sales
+) ranked
+WHERE rn <= 3;
+```
+
+The resulting plan is as follows (read it from the bottom to the top).
+
+```
+
+physical_plan
+┌───────────────────────────┐
+│       ProjectionExec      │
+│    --------------------   │
+│     category: category    │
+│      revenue: revenue     │
+│                           │
+│            rn:            │
+│ row_number() PARTITION BY │
+│ [sales.category] ORDER BY │
+│     [sales.revenue DESC   │
+│     NULLS FIRST, sales    │
+│  .sale_id ASC NULLS LAST] │
+│   RANGE BETWEEN UNBOUNDED │
+│    PRECEDING AND CURRENT  │
+│             ROW           │
+│                           │
+│      sale_id: sale_id     │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         FilterExec        │
+│    --------------------   │ <-- Remove all but the top 3 rows in each `OVER`
+│         predicate:        │     partition
+│ row_number() PARTITION BY │
+│ [sales.category] ORDER BY │
+│     [sales.revenue DESC   │
+│     NULLS FIRST, sales    │
+│  .sale_id ASC NULLS LAST] │
+│   RANGE BETWEEN UNBOUNDED │
+│    PRECEDING AND CURRENT  │
+│          ROW <= 3         │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│    BoundedWindowAggExec   │  <-- Compute the window function (in parallel) 
+│    --------------------   │      for each `OVER` partition (different than 
+│        mode: Sorted       │      each target_partition)
+│                           │
+│        select_list:       │
+│ row_number() PARTITION BY │
+│ [sales.category] ORDER BY │
+│     [sales.revenue DESC   │
+│     NULLS FIRST, sales    │
+│  .sale_id ASC NULLS LAST] │
+│   RANGE BETWEEN UNBOUNDED │
+│    PRECEDING AND CURRENT  │
+│             ROW           │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│          SortExec         │   <--- Sort the data (in parallel) independently
+│    --------------------   │        each core. 
+│ category@1 ASC NULLS LAST,│
+│   revenue@2 DESC, sale_id │
+│     @0 ASC NULLS LAST     │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│      RepartitionExec      │   <--- this operator splits the input across
+│    --------------------   │        into 16 distinct target_partitions across
+│ partition_count(in->out): │        16 cores. 
+│          16 -> 16         │
+│                           │
+│    partitioning_scheme:   │
+│   Hash([category@1], 16)  │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│       DataSourceExec      │
+│    --------------------   │
+│         files: 16         │
+│      format: parquet      │
+└───────────────────────────┘
+```
+
+
+
 
 <a id="footnote1"></a><sup>[1](#fn1)</sup> When a query has multiple window
 functions, the [planner][window-planner] finds the minimum number of sort operations
