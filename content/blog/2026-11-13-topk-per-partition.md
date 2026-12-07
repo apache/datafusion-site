@@ -113,6 +113,7 @@ ProjectionExec
 
 Visually:
 
+<!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo --> 
 <div class="text-center">
 <img src="/blog/images/topk-per-partition/original-query-plan.svg" class="img-fluid"
      alt="Original plan, read from bottom to top. Scan sales, sort all rows by category and descending revenue, number every row within its category, keep rows with rn ≤ 5, and project the result." />
@@ -153,7 +154,10 @@ ProjectionExec
     RepartitionExec: partitioning=Hash([category], ...)
       DataSourceExec
 ```
+
 Again, visually:
+
+<!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo --> 
 <div class="text-center">
 <img src="/blog/images/topk-per-partition/new-query-plan.svg" class="img-fluid"
      alt="New plan, read from bottom to top. Scan sales and hash repartition by category. PartitionedTopKExec keeps the three highest-revenue rows per category and emits their row numbers as rn. ProjectionExec returns the requested columns." />
@@ -191,6 +195,7 @@ operator emits them in descending order along with their row numbers.
 | …           |       … |                                             |
 
 
+<!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo --> 
 <div class="text-center">
 <img src="/blog/images/topk-per-partition/map-of-heaps.svg" class="img-fluid"
      alt="Each category maps to its own heap. Books retains 200, 250, and 300 after 300 evicts 100. Magazines retains 200, 300, and 400. Both heaps have 200 at the root." />
@@ -224,6 +229,8 @@ default sort-based plan. You can find detailed information of the conditions it
 is used in the [window_topn.rs][window-topn-source] optimizer rule source code.
 
 ## Performance
+
+<!-- TODO gather these numbers on DataFusion 56/57 and update the post. -->
 
 Here is how much faster the new operator is. I re-ran the [h2o group-by]
 benchmark's Q8 query (top two rows per window partition) on released DataFusion
@@ -294,7 +301,8 @@ COPY (
 
 CREATE EXTERNAL TABLE sales STORED AS PARQUET LOCATION 'sales.parquet';
 
--- Force standard sort-based plan for window functions, not the new PartitionedTopKExec.
+-- Force standard sort-based plan for window
+-- functions, not the new PartitionedTopKExec.
 SET datafusion.optimizer.enable_window_topn = false;
 
 EXPLAIN SELECT category, revenue, sale_id, rn
@@ -331,8 +339,8 @@ physical_plan
 └─────────────┬─────────────┘
 ┌─────────────┴─────────────┐
 │         FilterExec        │
-│    --------------------   │ <-- Keep the top three rows in each window partition.
-│         predicate:        │
+│    --------------------   │ <-- Keep the top three rows in each window
+│         predicate:        │     partition.
 │ row_number() PARTITION BY │
 │ [sales.category] ORDER BY │
 │     [sales.revenue DESC   │
@@ -344,8 +352,8 @@ physical_plan
 └─────────────┬─────────────┘
 ┌─────────────┴─────────────┐
 │    BoundedWindowAggExec   │  <-- Number rows within each window partition.
-│    --------------------   │      Each execution partition can run independently.
-│        mode: Sorted       │
+│    --------------------   │      Each execution partition can run
+│        mode: Sorted       │      independently.
 │                           │
 │        select_list:       │
 │ row_number() PARTITION BY │
@@ -358,15 +366,15 @@ physical_plan
 │             ROW           │
 └─────────────┬─────────────┘
 ┌─────────────┴─────────────┐
-│          SortExec         │   <--- Sort each execution partition independently.
-│    --------------------   │
+│          SortExec         │   <--- Sort each execution partition 
+│    --------------------   │        independently.
 │ category@1 ASC NULLS LAST,│
 │   revenue@2 DESC, sale_id │
 │     @0 ASC NULLS LAST     │
 └─────────────┬─────────────┘
 ┌─────────────┴─────────────┐
-│      RepartitionExec      │   <--- Hash by category into 16 execution partitions.
-│    --------------------   │
+│      RepartitionExec      │   <--- Hash by category into 16 execution
+│    --------------------   │        partitions.
 │ partition_count(in->out): │
 │          16 -> 16         │
 │                           │
@@ -384,9 +392,10 @@ physical_plan
 ## Appendix 2: Specialized Top-K per Window Partition Operator
 
 Using the same setup and query as in Appendix 1, but with the optimization enabled, the plan becomes:
+
 ```sql
 SET datafusion.optimizer.enable_window_topn = true;
-````
+```
 
 ```sql
 physical_plan
@@ -432,8 +441,8 @@ physical_plan
 │        [category@1]       │
 └─────────────┬─────────────┘
 ┌─────────────┴─────────────┐
-│      RepartitionExec      │   <--- Hash by category into 16 execution partitions.
-│    --------------------   │
+│      RepartitionExec      │   <--- Hash by category into 16 execution 
+│    --------------------   │        partitions.
 │ partition_count(in->out): │
 │          16 -> 16         │
 │                           │
