@@ -37,10 +37,9 @@ limitations under the License.
 DataFusion 56 introduces a special operator for "Partitioned Top-K Queries"
 which makes such queries up to 6.8x faster. 
 
-An example query with this pattern
-is "find the three best-selling products in each category". To compute this
-value, a query engine must first rank the rows within each category, and then
-return only the top three rows in each category, discarding the rest. In SQL
+To compute the answer for a query like  "find the three best-selling products in each category", 
+the engine must first rank the rows within each category, and 
+return the top three rows in each category, discarding the rest. In SQL,
 this can be written using the [`row_number` window function][row-number-docs] and a
 filter:
 
@@ -79,24 +78,22 @@ For example, given two window partitions (`category = 'books'` and `category =
 | `magazines` |   `100` |     `4` |           |
 | `magazines` |   `100` |     ... |           |
 
-This example shows the key observation: only the top rows per window partition
-are needed, and the rest are discarded. Rather than sort all 10,000 books, it is
-far more efficient to just track the current top 3, similarly to the [Top-K
-optimization][top-k] for `ORDER BY ... LIMIT`. The difference in this case is
-that we must track the top items for each distinct `category`.
+A key observation is that only the top `3` rows for each window partition are
+needed. Quickly deciding which rows to
+discard, similarly to the [Top-K optimization][top-k] optimization can improve
+performance significantly for such queries.
 
 ## Generic Plan
 
 DataFusion optimizes [sort-based window functions][window-evaluation]
 using techniques described in [Cao et al. (VLDB 2012)][cao-window-functions] for
-sort eliminiation and [Leis et al. (VLDB 2015, §3.3)][leis-window-functions]
+sort elimination and [Leis et al. (VLDB 2015, §3.3)][leis-window-functions]
 for *inter-partition parallelism*.
 The data is first repartitioned by hashing the `PARTITION BY`
 keys, so all rows for a given window partition reach the same execution partition.<sup id="fn1">[1](#footnote1)</sup>
 Each execution partition independently sorts its rows by the
 `PARTITION BY` keys followed by the `ORDER BY` keys<sup id="fn2">[2](#footnote2)</sup>
 and then evaluates the window function within each window partition.
-
 
 The plan for the query above looks like this 
 
@@ -186,17 +183,18 @@ with magazine sales as follows:
 The `PartitionedTopKExec` operator keeps a heap for each window partition:
 
 <!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo --> 
-<div class="text-center">
-<img src="/blog/images/topk-per-partition/map-of-heaps.svg" class="img-fluid w-100"
-     alt="Each category maps to its own heap. Books retains 200, 250, and 300 after 300 evicts 100. Magazines retains 200, 300, and 400. Both heaps have 200 at the root." />
+<div class="text-center mt-3">
+<img src="/blog/images/topk-per-partition/books-heap.gif" class="img-fluid w-100"
+     alt="In the books heap, 300 evicts 100, 200 becomes the root, and 150 is discarded. Beside it, the magazines heap holds 200 at the root with children 300 and 400 throughout." />
 </div>
-**Figure 3**: As each new `book` value arrives, the operator compares its
-`sales` value to the smallest value in the heap for that category. If the new
-value is larger, the smallest value in the heap is evicted and the new value
-added. If the new value is smaller, it is discarded. The same thing
-happens in a separate heap for `magazine` sales. Once all input has been
-processed, the heaps contain at most the top 3 values for each category, and the
-operator emits them in descending order along with their row numbers.
+
+**Figure 3** Illustration of how the `books` heap changing as rows arrive. Starting with the
+values `100`, `200`, and `250`, when `300` arrives, the smallest current
+value (`100`) is evicted. When the next value (`150`), arrives, the operator discards
+it as it is smaller than the current root (`200`). Once the input is exhausted, the
+operator emits the book revenues and `row_number` in descending order: `300`
+(`rn = 1`), `250` (`rn = 2`), and `200` (`rn = 3`). The `magazines` heap is kept
+separately, but updated in the same way.
 
 
 If you appreciate algorithmic complexity analysis, the improvements are as
@@ -208,12 +206,10 @@ follows:<sup id="fn5">[5](#footnote5)</sup>
 | Optimized | `O(N log K)` | `O(K × P × row_size)`<sup id="fn7">[7](#footnote7)</sup> |
 
 
-## Using the Optimization
+## Using the Optimized Plan
 
-This optimization is enabled by default in DataFusion 57 as it now improves
-performance in all cases. In DataFusion 55 and 56 the optimization is off by
-default as it may be slower for some queries. You can still explicitly enable it
-via
+This optimization is enabled by default in DataFusion 57.<sup id="fn8">[8](#footnote8)</sup>
+You can enable it in versions 55 and 56 with the following SQL:
 
 ```sql
 SET datafusion.optimizer.enable_window_topn = true;
@@ -261,7 +257,7 @@ recommends it for low-cardinality window partition keys.
 
 ## Acknowledgements
 
-This feature was implemented by [@SubhamSinghal] across a long series of
+This feature was largely implemented by [@SubhamSinghal] across a long series of
 PRs, with reviews from [@2010YOUY01] and [@kosiew]. [@jayzhan211] drove
 the memory optimizations, and further contributions came from
 [@saadtajwar], [@stuhood], [@viirya], and [@zhuqi-lucas]. 
@@ -485,6 +481,9 @@ better algorithm into faster queries takes careful engineering.
 
 <a id="footnote7"></a><sup>[7](#fn7)</sup> For `ROW_NUMBER()`, the operator retains
 up to `K` rows for each of the `P` window partitions.
+
+<a id="footnote8"></a><sup>[8](#fn8)</sup> In DataFusion 55 and 56, the
+optimization is off by default because it may be slower for some queries.
 
 [cao-window-functions]: https://www.vldb.org/pvldb/vol5/p1244_yucao_vldb2012.pdf#page=2
 [leis-window-functions]: https://www.vldb.org/pvldb/vol8/p1058-leis.pdf#page=4 "Efficient Processing of Window Functions in Analytical SQL Queries"
