@@ -87,19 +87,16 @@ that we must track the top items for each distinct `category`.
 
 ## Generic Plan
 
-DataFusion optimizes [sort-based window function evaluation][window-evaluation]
-using techniques from [Cao et al. (VLDB 2012)][cao-window-functions].
-DataFusion uses the strategy that [Leis et al. (VLDB 2015, §3.3)][leis-window-functions]
-call *inter-partition parallelism*.
+DataFusion optimizes [sort-based window functions][window-evaluation]
+using techniques described in [Cao et al. (VLDB 2012)][cao-window-functions] for
+sort eliminiation and [Leis et al. (VLDB 2015, §3.3)][leis-window-functions]
+for *inter-partition parallelism*.
 The data is first repartitioned by hashing the `PARTITION BY`
 keys, so all rows for a given window partition reach the same execution partition.<sup id="fn1">[1](#footnote1)</sup>
 Each execution partition independently sorts its rows by the
 `PARTITION BY` keys followed by the `ORDER BY` keys<sup id="fn2">[2](#footnote2)</sup>
 and then evaluates the window function within each window partition.
 
-In the example above, this means sorting by `(category ASC, revenue DESC)` 
-keeps each window partition's rows together and orders them by descending revenue. [`ROW_NUMBER()`][row-number-source] then simply
-generates an incrementing value starting at 1 within each category.
 
 The plan for the query above looks like this 
 
@@ -115,9 +112,13 @@ Visually:
 
 <!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo --> 
 <div class="text-center">
-<img src="/blog/images/topk-per-partition/original-query-plan.svg" class="img-fluid"
+<img src="/blog/images/topk-per-partition/original-query-plan.svg" class="img-fluid w-100"
      alt="Original plan, read from bottom to top. Scan sales, sort all rows by category and descending revenue, number every row within its category, keep rows with rn ≤ 5, and project the result." />
 </div>
+
+**Figure 1**: Computing Top-k for the example requires first sorting by `(category ASC, revenue DESC)`
+keeps each window partition's rows together and orders them by descending revenue. [`ROW_NUMBER()`][row-number-source] then simply
+generates an incrementing value starting at 1 within each category.
 
 Many operators in this plan do work that subsequent operators discard. In particular:
 
@@ -139,14 +140,7 @@ This strategy works for any sort based window function and performs well as it
 ## Specialized Plan
 
 DataFusion now has a specialized operator for this pattern called
-[`PartitionedTopKExec`][partitioned-topk-source], which reads the unsorted input
-only once, keeping a bounded heap of up to `K` rows per window partition in a
-hash map. It emits each window partition’s surviving rows in descending revenue
-order, assigning row numbers as it generates output ([#26133]). The operator can
-be used for  `ROW_NUMBER`, `RANK`, and `DENSE_RANK`, though the bookkeeping
-for each differs slightly.
-
-With the new operator, the plan for the query above becomes:
+[`PartitionedTopKExec`][partitioned-topk-source].  With the new operator, the plan for the query above becomes:
 
 ```text
 ProjectionExec
@@ -159,22 +153,17 @@ Again, visually:
 
 <!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo --> 
 <div class="text-center">
-<img src="/blog/images/topk-per-partition/new-query-plan.svg" class="img-fluid"
+<img src="/blog/images/topk-per-partition/new-query-plan.svg" class="img-fluid w-100"
      alt="New plan, read from bottom to top. Scan sales and hash repartition by category. PartitionedTopKExec keeps the three highest-revenue rows per category and emits their row numbers as rn. ProjectionExec returns the requested columns." />
 </div>
 
-The hash repartition sends every row for a category to the same execution partition.
-`PartitionedTopKExec` then supplies the top three rows and their row numbers
-directly to `ProjectionExec`.
+**Figure 2**: The optimized plan first reads the unsorted data and repartitions it as before. The unsorted input
+is fed directly to `PartitionedTopKExec` which
+keeps surviving rows of each window partition in descending revenue
+order, assigning row numbers as it generates output ([#26133]).<sup id="fn4">[4](#footnote4)</sup>
 
-In our previous example, the input can arrive with the 10,000 books interleaved
-with magazine sales. As each new `book` value arrives, the operator compares its
-`sales` value to the smallest value in the heap for that category. If the new
-value is larger, the smallest value in the heap is evicted and the new value
-added. If the new value is smaller, the new value is discarded. The same thing
-happens in a separate heap for `magazine` sales. Once all input has been
-processed, the heaps contain at most the top 3 values for each category, and the
-operator emits them in descending order along with their row numbers.
+In our example, the input could arrive with the 10,000 books interleaved
+with magazine sales as follows:
 
 | category    | revenue | `books` heap actions                        |
 |-------------|--------:|---------------------------------------------|
@@ -194,21 +183,29 @@ operator emits them in descending order along with their row numbers.
 | `magazines` |    `80` |                                             |
 | …           |       … |                                             |
 
+The `PartitionedTopKExec` operator keeps a heap for each window partition:
 
 <!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo --> 
 <div class="text-center">
-<img src="/blog/images/topk-per-partition/map-of-heaps.svg" class="img-fluid"
+<img src="/blog/images/topk-per-partition/map-of-heaps.svg" class="img-fluid w-100"
      alt="Each category maps to its own heap. Books retains 200, 250, and 300 after 300 evicts 100. Magazines retains 200, 300, and 400. Both heaps have 200 at the root." />
 </div>
+**Figure 3**: As each new `book` value arrives, the operator compares its
+`sales` value to the smallest value in the heap for that category. If the new
+value is larger, the smallest value in the heap is evicted and the new value
+added. If the new value is smaller, it is discarded. The same thing
+happens in a separate heap for `magazine` sales. Once all input has been
+processed, the heaps contain at most the top 3 values for each category, and the
+operator emits them in descending order along with their row numbers.
 
 
 If you appreciate algorithmic complexity analysis, the improvements are as
-follows:<sup id="fn4">[4](#footnote4)</sup>
+follows:<sup id="fn5">[5](#footnote5)</sup>
 
 |           | Time         | Memory                                                   |
 |-----------|--------------|----------------------------------------------------------|
-| Original  | `O(N log N)` | `O(N)`<sup id="fn5">[5](#footnote5)</sup>                |
-| Optimized | `O(N log K)` | `O(K × P × row_size)`<sup id="fn6">[6](#footnote6)</sup> |
+| Original  | `O(N log N)` | `O(N)`<sup id="fn6">[6](#footnote6)</sup>                |
+| Optimized | `O(N log K)` | `O(K × P × row_size)`<sup id="fn7">[7](#footnote7)</sup> |
 
 
 ## Using the Optimization
@@ -477,12 +474,16 @@ to reuse the same ordering.
 to mean the number of input rows, **P** the number of window partitions,
 and **K** the number of rows requested per window partition (3 in the example query).
 
-<a id="footnote4"></a><sup>[4](#fn4)</sup> As in any database system, turning a
+<a id="footnote4"></a><sup>[4](#fn4)</sup> The new operator can be used for
+`ROW_NUMBER`, `RANK`, and `DENSE_RANK`, though the bookkeeping for each differs
+slightly.
+
+<a id="footnote5"></a><sup>[5](#fn5)</sup> As in any database system, turning a
 better algorithm into faster queries takes careful engineering.
 
-<a id="footnote5"></a><sup>[5](#fn5)</sup> An in-memory sort keeps all `N` input rows.
+<a id="footnote6"></a><sup>[6](#fn6)</sup> An in-memory sort keeps all `N` input rows.
 
-<a id="footnote6"></a><sup>[6](#fn6)</sup> For `ROW_NUMBER()`, the operator retains
+<a id="footnote7"></a><sup>[7](#fn7)</sup> For `ROW_NUMBER()`, the operator retains
 up to `K` rows for each of the `P` window partitions.
 
 [cao-window-functions]: https://www.vldb.org/pvldb/vol5/p1244_yucao_vldb2012.pdf#page=2
