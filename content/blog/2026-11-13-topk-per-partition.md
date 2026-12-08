@@ -80,15 +80,15 @@ For example, given two window partitions (`category = 'books'` and `category =
 
 A key observation is that only the top `3` rows for each window partition are
 needed. Quickly deciding which rows to
-discard, similarly to the [Top-K optimization][top-k] optimization can improve
-performance significantly for such queries.
+discard, similarly to the [Top-K optimization][top-k] optimization, can significantly improve
+performance for such queries.
 
 ## Generic Plan
 
 DataFusion optimizes [sort-based window functions][window-evaluation]
 using techniques described in [Cao et al. (VLDB 2012)][cao-window-functions] for
 sort elimination and [Leis et al. (VLDB 2015, §3.3)][leis-window-functions]
-for *inter-partition parallelism*.
+for inter-partition parallelism.
 The data is first repartitioned by hashing the `PARTITION BY`
 keys, so all rows for a given window partition reach the same execution partition.<sup id="fn1">[1](#footnote1)</sup>
 Each execution partition independently sorts its rows by the
@@ -101,8 +101,9 @@ The plan for the query above looks like this
 ProjectionExec
   FilterExec: rn <= 3
     BoundedWindowAggExec: ROW_NUMBER() PARTITION BY [category] ORDER BY [revenue DESC]
-      SortExec: expr=[category ASC, revenue DESC]
-        DataSourceExec
+      SortExec: expr=[category ASC, revenue DESC], preserve_partitioning=[true]
+        RepartitionExec: partitioning=Hash([category], 16)
+          DataSourceExec
 ```
 
 Visually:
@@ -110,34 +111,36 @@ Visually:
 <!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo --> 
 <div class="text-center">
 <img src="/blog/images/topk-per-partition/original-query-plan.svg" class="img-fluid w-100"
-     alt="Original plan, read from bottom to top. Scan sales, sort all rows by category and descending revenue, number every row within its category, keep rows with rn ≤ 5, and project the result." />
+     alt="Read from bottom to top. Scan sales, hash by category into 16 execution partitions, and sort each independently. Number the rows within each category, keep rows with rn &lt;= 3, and project the result." />
 </div>
 
-**Figure 1**: Computing Top-k for the example requires first sorting by `(category ASC, revenue DESC)`
-keeps each window partition's rows together and orders them by descending revenue. [`ROW_NUMBER()`][row-number-source] then simply
-generates an incrementing value starting at 1 within each category.
+**Figure 1** The plan first uses `RepartitionExec` to hash the rows by category into 
+multiple execution partitions. Each execution partition sorts its own rows by
+`(category ASC, revenue DESC)`, so rows for each category are clustered together and
+ordered by descending revenue. [`ROW_NUMBER()`][row-number-source] starts at
+1 for each category, and the filter keeps its first three rows.
 
-Many operators in this plan do work that subsequent operators discard. In particular:
+Many operators in this plan do work that is discarded:
 
-- `SortExec` sorts the entire dataset by `(category, revenue)`.
+- `SortExec` sorts the entire dataset by `(category ASC, revenue DESC)`.
 - `BoundedWindowAggExec` numbers every row, including the ones about to be
   discarded.
-- `FilterExec` evaluates `rn <= 5` for all rows
+- `FilterExec` evaluates `rn <= 3` for all rows.
 
-So for example, if the input `N` = 10 million rows, 1,000 window partitions, and
-`K = 3`, the plan sorts and numbers all 10 million rows to keep 3,000.<sup
+So for example, if the input has `N` = 10 million rows, 1,000 window partitions, and
+`K = 3`, the plan sorts and numbers 10 million rows but keeps only 3,000.<sup
 id="fn3">[3](#footnote3)</sup>
 
-This strategy works for any sort based window function and performs well as it
-1) reuses DataFusion's highly optimized concurrent repartitioning and sorting (see section ,
+While wasteful for this example, the generic plan works for arbitrary sort based window functions and performs well as it
+1) reuses DataFusion's fast concurrent repartitioning and sorting
 2) avoids sorting entirely with pre-sorted inputs as
    described in [a previous post][ordering-analysis], and
-3) works for arbitrary sized inputs as it uses DataFusion's optimized [external sort][external-sort].
+3) works for arbitrary sized inputs via [external sort][external-sort].
 
 ## Specialized Plan
 
-DataFusion now has a specialized operator for this pattern called
-[`PartitionedTopKExec`][partitioned-topk-source].  With the new operator, the plan for the query above becomes:
+To speed up this type of query, DataFusion now includes a specialized operator for this pattern called
+[`PartitionedTopKExec`][partitioned-topk-source].  With the new operator, the plan becomes:
 
 ```text
 ProjectionExec
@@ -154,12 +157,12 @@ Again, visually:
      alt="New plan, read from bottom to top. Scan sales and hash repartition by category. PartitionedTopKExec keeps the three highest-revenue rows per category and emits their row numbers as rn. ProjectionExec returns the requested columns." />
 </div>
 
-**Figure 2**: The optimized plan first reads the unsorted data and repartitions it as before. The unsorted input
-is fed directly to `PartitionedTopKExec` which
-keeps surviving rows of each window partition in descending revenue
+**Figure 2**: The specialized plan first reads and repartitions the unsorted data 
+and then feeds it directly into `PartitionedTopKExec` which 
+keeps track of surviving rows in each window partition in descending revenue
 order, assigning row numbers as it generates output ([#26133]).<sup id="fn4">[4](#footnote4)</sup>
 
-In our example, the input could arrive with the 10,000 books interleaved
+In our example, the input might arrive with the 10,000 books interleaved
 with magazine sales as follows:
 
 | category    | revenue | `books` heap actions                        |
@@ -188,8 +191,9 @@ The `PartitionedTopKExec` operator keeps a heap for each window partition:
      alt="In the books heap, 300 evicts 100, 200 becomes the root, and 150 is discarded. Beside it, the magazines heap holds 200 at the root with children 300 and 400 throughout." />
 </div>
 
-**Figure 3** Illustration of how the `books` heap changing as rows arrive. Starting with the
-values `100`, `200`, and `250`, when `300` arrives, the smallest current
+**Figure 3** Illustration of keeping the `books` heap updated as rows arrive. 
+The heap starts with the
+values `100`, `200`, and `250`. When `300` arrives, the smallest current
 value (`100`) is evicted. When the next value (`150`), arrives, the operator discards
 it as it is smaller than the current root (`200`). Once the input is exhausted, the
 operator emits the book revenues and `row_number` in descending order: `300`
@@ -197,8 +201,8 @@ operator emits the book revenues and `row_number` in descending order: `300`
 separately, but updated in the same way.
 
 
-If you appreciate algorithmic complexity analysis, the improvements are as
-follows:<sup id="fn5">[5](#footnote5)</sup>
+If you appreciate algorithmic complexity analysis, you will recognize this 
+approach is much better from that perspective:<sup id="fn5">[5](#footnote5)</sup>
 
 |           | Time         | Memory                                                   |
 |-----------|--------------|----------------------------------------------------------|
@@ -454,12 +458,12 @@ physical_plan
 
 <a id="footnote1"></a><sup>[1](#fn1)</sup> Database systems group , partition, and
 shard data for different purposes, so overlap in terminology is almost inevitable.
-In this post, a **window partition** is the set of rows with the same SQL `PARTITION BY` values.
+In this post, we use the term **window partition** to mean the set of rows with the same SQL `PARTITION BY` values.
 In our example, all books form one window partition and all magazines form another.
-An **execution partition** is a stream of data that a DataFusion operator can
-process independently. The [`target_partitions` setting][target-partitions]
-controls how many execution partitions DataFusion aims to use.
-On a 16 core machine, DataFusion by default uses 16 execution partitions, and each execution partition is processed independently on a separate core.
+We use the term **execution partition** to mean a stream of data that a DataFusion operator can
+process independently, which is controlled by the [`target_partitions` setting][target-partitions]
+setting. For example, by default on a 16 core machine, DataFusion will use 16 execution partitions, 
+each processed independently on a separate core.
 
 <a id="footnote2"></a><sup>[2](#fn2)</sup> When a query has multiple window
 functions, the [planner][window-planner] finds the minimum number of sort operations
@@ -474,8 +478,8 @@ and **K** the number of rows requested per window partition (3 in the example qu
 `ROW_NUMBER`, `RANK`, and `DENSE_RANK`, though the bookkeeping for each differs
 slightly.
 
-<a id="footnote5"></a><sup>[5](#fn5)</sup> As in any database system, turning a
-better algorithm into faster queries takes careful engineering.
+<a id="footnote5"></a><sup>[5](#fn5)</sup> However, as in any database system, turning a
+better algorithm into actually faster queries takes careful engineering.
 
 <a id="footnote6"></a><sup>[6](#fn6)</sup> An in-memory sort keeps all `N` input rows.
 
