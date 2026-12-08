@@ -1,5 +1,338 @@
 <?xml version="1.0" encoding="utf-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom"><title>Apache DataFusion Blog - pmc</title><link href="https://datafusion.apache.org/blog/" rel="alternate"/><link href="https://datafusion.apache.org/blog/feeds/pmc.atom.xml" rel="self"/><id>https://datafusion.apache.org/blog/</id><updated>2026-11-29T00:00:00+00:00</updated><entry><title>Apache DataFusion 56.0.0 Released</title><link href="https://datafusion.apache.org/blog/2026/11/29/datafusion-56.0.0" rel="alternate"/><published>2026-11-29T00:00:00+00:00</published><updated>2026-11-29T00:00:00+00:00</updated><author><name>pmc</name></author><id>tag:datafusion.apache.org,2026-11-29:/blog/2026/11/29/datafusion-56.0.0</id><summary type="html">&lt;!--
+<feed xmlns="http://www.w3.org/2005/Atom"><title>Apache DataFusion Blog - pmc</title><link href="https://datafusion.apache.org/blog/" rel="alternate"/><link href="https://datafusion.apache.org/blog/feeds/pmc.atom.xml" rel="self"/><id>https://datafusion.apache.org/blog/</id><updated>2026-12-05T00:00:00+00:00</updated><entry><title>Apache DataFusion Spark 56.1.0 Released</title><link href="https://datafusion.apache.org/blog/2026/12/05/datafusion-spark-56.1.0" rel="alternate"/><published>2026-12-05T00:00:00+00:00</published><updated>2026-12-05T00:00:00+00:00</updated><author><name>pmc</name></author><id>tag:datafusion.apache.org,2026-12-05:/blog/2026/12/05/datafusion-spark-56.1.0</id><summary type="html">&lt;!--
+{% comment %}
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements.  See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to you under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License.  You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+{% endcomment %}
+--&gt;
+
+&lt;p&gt;The Apache DataFusion PMC is pleased to announce version 56.1.0 of [&lt;code&gt;datafusion-spark&lt;/code&gt;], a library of
+&lt;a href="https://datafusion.apache.org"&gt;Apache DataFusion&lt;/a&gt; functions that behave the way &lt;a href="https://spark.apache.org"&gt;Apache Spark&lt;/a&gt;'s functions do. Projects such as
+&lt;a href="https://datafusion.apache.org/comet/"&gt;Apache DataFusion Comet&lt;/a&gt; and &lt;a href="https://github.com/lakehq/sail"&gt;Sail&lt;/a&gt; use it to run Spark SQL expressions natively.&lt;/p&gt;
+&lt;p&gt;This is the first release …&lt;/p&gt;</summary><content type="html">&lt;!--
+{% comment %}
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements.  See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to you under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License.  You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+{% endcomment %}
+--&gt;
+
+&lt;p&gt;The Apache DataFusion PMC is pleased to announce version 56.1.0 of [&lt;code&gt;datafusion-spark&lt;/code&gt;], a library of
+&lt;a href="https://datafusion.apache.org"&gt;Apache DataFusion&lt;/a&gt; functions that behave the way &lt;a href="https://spark.apache.org"&gt;Apache Spark&lt;/a&gt;'s functions do. Projects such as
+&lt;a href="https://datafusion.apache.org/comet/"&gt;Apache DataFusion Comet&lt;/a&gt; and &lt;a href="https://github.com/lakehq/sail"&gt;Sail&lt;/a&gt; use it to run Spark SQL expressions natively.&lt;/p&gt;
+&lt;p&gt;This is the first release from the new &lt;a href="https://github.com/apache/datafusion-spark"&gt;apache/datafusion-spark&lt;/a&gt; repository. Every earlier version,
+up to 56.0.0, was released as part of the main DataFusion repository. The release has 95 commits from
+16 contributors, and adds 23 new functions. The &lt;a href="https://github.com/apache/datafusion-spark/blob/v56.1.0/dev/changelog/56.1.0.md"&gt;changelog&lt;/a&gt; has the full list of changes.&lt;/p&gt;
+&lt;h2 id="why-a-new-repository"&gt;Why a new repository&lt;a class="headerlink" href="#why-a-new-repository" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;Until this release, the &lt;code&gt;.slt&lt;/code&gt; test files for &lt;code&gt;datafusion-spark&lt;/code&gt; held expected results that came
+from DataFusion, and nothing checked them against Spark. A reviewer had no way to confirm an
+expected value without running Spark themselves. When people did run the tests on Spark by hand,
+they kept finding differences, including tests that asserted the wrong value.&lt;/p&gt;
+&lt;p&gt;The fix is to run Spark in CI, but that did not fit the main DataFusion repository. Most
+DataFusion contributors work on the core engine and have no reason to install Spark or debug a Spark
+difference. If Spark tests ran in core CI, a DataFusion pull request could fail on a Spark test
+that its author couldn't debug. It would also add a JVM and a PySpark install to a CI setup that we
+are trying to make cheaper.&lt;/p&gt;
+&lt;p&gt;We discussed the options in &lt;a href="https://github.com/apache/datafusion-spark/issues/87"&gt;apache/datafusion-spark#87&lt;/a&gt; and agreed to move the crate to its own
+repository, following the same model as Comet and Ballista. In the new repository:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;CI runs Spark.&lt;/strong&gt; The people who review pull requests here work with Spark and can debug a
+  failure.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Releases are decoupled from DataFusion.&lt;/strong&gt; &lt;code&gt;datafusion-spark&lt;/code&gt; used to ship only with each
+  DataFusion release. It now releases from &lt;code&gt;main&lt;/code&gt; as often as needed, so a fix or a new function
+  does not have to wait for the next DataFusion major version.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;We moved the code with &lt;code&gt;git filter-repo&lt;/code&gt;, which kept its history. Each imported commit has an
+&lt;code&gt;Original-commit:&lt;/code&gt; trailer that points at the commit in apache/datafusion. Removing the crate from
+the main repository (&lt;a href="https://github.com/apache/datafusion/pull/27337"&gt;apache/datafusion#27337&lt;/a&gt;) also removed &lt;code&gt;datafusion-cli --spark&lt;/code&gt;. Its
+replacement is a new &lt;code&gt;datafusion-spark-cli&lt;/code&gt; in this repository (&lt;a href="https://github.com/apache/datafusion-spark/pull/326"&gt;#326&lt;/a&gt;), which always enables the
+Spark SQL dialect and functions, and starts with ANSI mode on, as Spark 4 does:&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-shell"&gt;cargo run -p datafusion-spark-cli
+cargo run -p datafusion-spark-cli -- --ansi false
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;Spark's configuration now lives in this crate as a &lt;code&gt;ConfigExtension&lt;/code&gt;, &lt;code&gt;SparkOptions&lt;/code&gt; (&lt;a href="https://github.com/apache/datafusion-spark/pull/98"&gt;#98&lt;/a&gt;),
+rather than in &lt;code&gt;datafusion-common&lt;/code&gt;. Its key is &lt;code&gt;spark.map_key_dedup_policy&lt;/code&gt;, and the old
+&lt;code&gt;datafusion.spark.map_key_dedup_policy&lt;/code&gt; key still works with DataFusion 56.&lt;/p&gt;
+&lt;h3 id="versioning"&gt;Versioning&lt;a class="headerlink" href="#versioning" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h3&gt;
+&lt;p&gt;The major version still matches the DataFusion version the crate is built against. 56.x depends on
+DataFusion 56, and &lt;code&gt;datafusion-spark&lt;/code&gt; moves to 57.0.0 when it moves to DataFusion 57. Between
+DataFusion major versions, new functions and features go in minor releases (56.1.0, 56.2.0, ...) and
+bug fixes in patch releases. A 56.x release must not break code that builds against an earlier
+56.x release, and we check this with [&lt;code&gt;cargo-semver-checks&lt;/code&gt;] before each release. A change that
+makes a function's result match Spark counts as a bug fix, not a breaking change. The &lt;a href="https://github.com/apache/datafusion-spark/blob/v56.1.0/dev/release/README.md#versioning"&gt;versioning
+policy&lt;/a&gt; has the details.&lt;/p&gt;
+&lt;p&gt;The cost is that Comet and Sail now need a separate &lt;code&gt;datafusion-spark&lt;/code&gt; release, with its own
+vote, after each DataFusion release before they can upgrade. Both projects also test DataFusion
+before it is released. To keep that working, the plan is to keep a long-lived branch here that
+follows DataFusion's development branch, as Comet and Ballista already do.&lt;/p&gt;
+&lt;h2 id="testing-against-spark-in-ci"&gt;Testing against Spark in CI&lt;a class="headerlink" href="#testing-against-spark-in-ci" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;h3 id="the-pyspark-runner"&gt;The PySpark runner&lt;a class="headerlink" href="#the-pyspark-runner" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h3&gt;
+&lt;p&gt;The new &lt;a href="https://github.com/apache/datafusion-spark/blob/v56.1.0/crates/sqllogictest/scripts/README.md"&gt;PySpark runner&lt;/a&gt; runs the records in the &lt;code&gt;.slt&lt;/code&gt; files on PySpark 4.2.0 and compares
+Spark's result with the expected result in the file (&lt;a href="https://github.com/apache/datafusion-spark/pull/54"&gt;#54&lt;/a&gt;). The files are written for DataFusion,
+so the runner translates the few things that Spark spells differently. For example, &lt;code&gt;arrow_cast(x,
+'Utf8View')&lt;/code&gt; becomes &lt;code&gt;CAST(x AS STRING)&lt;/code&gt;, &lt;code&gt;spark_cast(x, 'type')&lt;/code&gt; becomes &lt;code&gt;CAST(x AS type)&lt;/code&gt;, and
+&lt;code&gt;CREATE TABLE&lt;/code&gt; becomes &lt;code&gt;CREATE TEMPORARY VIEW&lt;/code&gt;. It also passes the file's ANSI mode and session time
+zone settings on to Spark. It skips records that Spark can't run, such as casts to unsigned integers
+or calls to &lt;code&gt;arrow_typeof&lt;/code&gt;, and gives a reason for each one.&lt;/p&gt;
+&lt;p&gt;Spark's results are formatted the same way the sqllogictest engine formats DataFusion's, so the two
+can be compared as text. The runner reports each difference with its &lt;code&gt;file:line&lt;/code&gt;, the query, the
+expected result and Spark's result, and separates real differences from ones that only differ in
+row order, decimal scale or the last floating-point digits.&lt;/p&gt;
+&lt;p&gt;An early full run, on the 2,715 records the files held at the time (&lt;a href="https://github.com/apache/datafusion-spark/pull/54"&gt;#54&lt;/a&gt;), found 79 records where
+Spark returned different rows, 88 where Spark raised an error that the file didn't expect, and 25
+where the file expected an error and Spark returned a result.&lt;/p&gt;
+&lt;h3 id="marking-known-differences"&gt;Marking known differences&lt;a class="headerlink" href="#marking-known-differences" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h3&gt;
+&lt;p&gt;We couldn't fix every difference before turning the runner on in CI, and a run that always fails
+hides any new difference. So each known difference is now marked with a comment directly above the
+record (&lt;a href="https://github.com/apache/datafusion-spark/pull/368"&gt;#368&lt;/a&gt;):&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-text"&gt;# xfail spark: round on a DECIMAL keeps the input scale, Spark reduces the result scale (https://github.com/apache/datafusion-spark/issues/37)
+query R
+SELECT round(arrow_cast(2.5, 'Decimal32(9, 1)'), CAST(0 AS int));
+----
+3.0
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;The reason either links an issue or explains the difference. When we added the markers, the 260
+records that differed from Spark broke down like this:&lt;/p&gt;
+&lt;table class="table"&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;Cause&lt;/th&gt;
+&lt;th style="text-align: right;"&gt;Records&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;A bug, with a linked issue&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;148&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Literal typing: Spark reads &lt;code&gt;1.5&lt;/code&gt; as a &lt;code&gt;DECIMAL&lt;/code&gt;, DataFusion as a &lt;code&gt;DOUBLE&lt;/code&gt; (&lt;a href="https://github.com/apache/datafusion-spark/issues/97"&gt;#97&lt;/a&gt;)&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;63&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;An intended difference, such as &lt;code&gt;stack&lt;/code&gt; returning a list instead of rows&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;29&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;A limitation of the runner&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;14&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;A test written in a way that Spark reads differently&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;6&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;A marked record that now matches Spark is reported as &lt;code&gt;marked xfail, but Spark agrees&lt;/code&gt;, so markers
+are removed as the bugs are fixed.&lt;/p&gt;
+&lt;h3 id="running-it-on-every-pull-request"&gt;Running it on every pull request&lt;a class="headerlink" href="#running-it-on-every-pull-request" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h3&gt;
+&lt;p&gt;With every known difference marked, the runner passes on &lt;code&gt;main&lt;/code&gt;, and CI now runs it on every pull
+request that changes an &lt;code&gt;.slt&lt;/code&gt; file or the runner (&lt;a href="https://github.com/apache/datafusion-spark/pull/369"&gt;#369&lt;/a&gt;). The job takes about two and a half
+minutes. It fails if a record differs from Spark without a marker, or if a marked record now passes.
+When it was turned on, 2,907 records matched Spark, 260 were marked as known differences, and 588
+were skipped because Spark can't run them.&lt;/p&gt;
+&lt;p&gt;The other CI checks are now required before a pull request can merge (&lt;a href="https://github.com/apache/datafusion-spark/pull/371"&gt;#371&lt;/a&gt;). The PySpark job
+isn't, because it only runs when an &lt;code&gt;.slt&lt;/code&gt; file or the runner changes.&lt;/p&gt;
+&lt;h3 id="testing-the-physical-path"&gt;Testing the physical path&lt;a class="headerlink" href="#testing-the-physical-path" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h3&gt;
+&lt;p&gt;A Spark function in DataFusion can run in two ways. When every argument is a literal, the optimizer
+folds the call while planning, using the function's &lt;code&gt;simplify()&lt;/code&gt; if it has one. Otherwise the call
+runs through &lt;code&gt;invoke_with_args()&lt;/code&gt; during execution. Comet builds physical plans directly, so
+&lt;code&gt;invoke_with_args()&lt;/code&gt; is the only path it uses. Most &lt;code&gt;.slt&lt;/code&gt; queries use only literals, such as
+&lt;code&gt;SELECT expm1(CAST(0 AS INT))&lt;/code&gt;, so they only tested the first path.&lt;/p&gt;
+&lt;p&gt;The sqllogictest runner now runs every file twice (&lt;a href="https://github.com/apache/datafusion-spark/pull/316"&gt;#316&lt;/a&gt;): once with the default optimizer, and
+once in an &lt;code&gt;evaluate&lt;/code&gt; mode that turns off constant folding, so every call runs through
+&lt;code&gt;invoke_with_args()&lt;/code&gt;. The first run in &lt;code&gt;evaluate&lt;/code&gt; mode found eight functions with no working
+&lt;code&gt;invoke_with_args()&lt;/code&gt; (&lt;code&gt;if&lt;/code&gt;, &lt;code&gt;unix_date&lt;/code&gt;, &lt;code&gt;date_diff&lt;/code&gt;, &lt;code&gt;date_trunc&lt;/code&gt;, &lt;code&gt;time_trunc&lt;/code&gt;, &lt;code&gt;trunc&lt;/code&gt;,
+&lt;code&gt;add_months&lt;/code&gt; and &lt;code&gt;base64&lt;/code&gt;) and two bugs in that path. This release fixes &lt;code&gt;time_trunc&lt;/code&gt; and both
+bugs: &lt;code&gt;concat_ws&lt;/code&gt; panicked when all of its arguments were scalars, and &lt;code&gt;make_dt_interval&lt;/code&gt; returned
+NULL from a result it declared as non-nullable. &lt;code&gt;add_months&lt;/code&gt; and &lt;code&gt;base64&lt;/code&gt; have been fixed on &lt;code&gt;main&lt;/code&gt;
+since the release, and the rest have open issues. Until a function is fixed, its records are marked
+&lt;code&gt;skipif evaluate&lt;/code&gt;.&lt;/p&gt;
+&lt;h2 id="closer-to-sparks-design"&gt;Closer to Spark's design&lt;a class="headerlink" href="#closer-to-sparks-design" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;Several of the differences the runner found come from rules that Spark applies in one place for
+every function, such as casting arguments, finding a common type for several arguments,
+and deciding whether a result can be NULL. In &lt;code&gt;datafusion-spark&lt;/code&gt;, each function implemented its own
+version of these rules, and the copies had drifted apart. This release adds shared versions of
+these rules, ported from Spark, so that a fix lands once.&lt;/p&gt;
+&lt;h3 id="input-types-and-implicit-casts"&gt;Input types and implicit casts&lt;a class="headerlink" href="#input-types-and-implicit-casts" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h3&gt;
+&lt;p&gt;Spark casts a function's arguments to the input types the function declares before it runs the
+function. In &lt;code&gt;datafusion-spark&lt;/code&gt;, each function listed the types it accepted in a hand-written
+&lt;code&gt;Signature&lt;/code&gt;, so it rejected some arguments that Spark casts, and returned DataFusion's error rather
+than Spark's when it rejected one.&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;SparkInputTypes&lt;/code&gt; (&lt;a href="https://github.com/apache/datafusion-spark/pull/350"&gt;#350&lt;/a&gt;) declares a function's input types the way Spark does, and ports Spark's
+&lt;code&gt;implicitCast&lt;/code&gt; rules for both ANSI mode on and off. It also returns Spark's errors, with the
+SQLSTATE. &lt;code&gt;sha2&lt;/code&gt;, which Spark declares as &lt;code&gt;(BINARY, INT)&lt;/code&gt;, shows the difference:&lt;/p&gt;
+&lt;table class="table"&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;Query&lt;/th&gt;
+&lt;th&gt;56.0.0&lt;/th&gt;
+&lt;th&gt;56.1.0 and Spark 4.2.0&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;sha2('Spark', '256')&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;requires Int32, but received String&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;the SHA-256 hash&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;sha2(CAST(1 AS INT), 256)&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;requires Binary, but received Int32&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE]&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;sha2('Spark')&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;expects 2 arguments but received 1&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;[WRONG_NUM_ARGS.WITHOUT_SUGGESTION]&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;&lt;code&gt;sha2&lt;/code&gt;, &lt;code&gt;sha1&lt;/code&gt; and &lt;code&gt;crc32&lt;/code&gt; use it in this release, and more functions will move to it.&lt;/p&gt;
+&lt;p&gt;Functions that need one type for several arguments, such as &lt;code&gt;array_position&lt;/code&gt;, &lt;code&gt;greatest&lt;/code&gt; and
+&lt;code&gt;array_remove&lt;/code&gt;, now share a port of Spark's common-type rules, such as &lt;code&gt;findTightestCommonType&lt;/code&gt;
+(&lt;a href="https://github.com/apache/datafusion-spark/pull/345"&gt;#345&lt;/a&gt;). Writing the shared version fixed two &lt;code&gt;array_position&lt;/code&gt; differences on the way.&lt;/p&gt;
+&lt;h3 id="nullability"&gt;Nullability&lt;a class="headerlink" href="#nullability" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h3&gt;
+&lt;p&gt;Spark declares two properties on each expression: &lt;code&gt;nullable&lt;/code&gt;, which says whether the result can be
+NULL, and &lt;code&gt;nullIntolerant&lt;/code&gt;, which says that a NULL argument always gives a NULL result. Spark's
+&lt;code&gt;NullPropagation&lt;/code&gt; rule uses the second to fold a call such as &lt;code&gt;pmod(col, NULL)&lt;/code&gt; to NULL during
+planning.&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;SparkNullability&lt;/code&gt; (&lt;a href="https://github.com/apache/datafusion-spark/pull/389"&gt;#389&lt;/a&gt;) declares both, and about 60 functions use it. Each declaration names
+the Spark expression it follows, so it can be checked against Spark's source. With this change, 13
+functions that Spark marks as non-nullable for non-nullable arguments are no longer always
+nullable, and calls with a NULL literal argument are folded during planning.&lt;/p&gt;
+&lt;h3 id="ansi-mode-and-try_-functions"&gt;ANSI mode and &lt;code&gt;try_*&lt;/code&gt; functions&lt;a class="headerlink" href="#ansi-mode-and-try_-functions" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h3&gt;
+&lt;p&gt;Spark models a function's error behavior with an &lt;code&gt;EvalMode&lt;/code&gt;: &lt;code&gt;Legacy&lt;/code&gt; (ANSI mode off), &lt;code&gt;Ansi&lt;/code&gt;, and
+&lt;code&gt;Try&lt;/code&gt;, which is the same as &lt;code&gt;Ansi&lt;/code&gt; except that an invalid value returns NULL instead of an error.
+&lt;code&gt;datafusion-spark&lt;/code&gt; now has the same type (&lt;a href="https://github.com/apache/datafusion-spark/pull/89"&gt;#89&lt;/a&gt;). Functions that passed a &lt;code&gt;bool&lt;/code&gt; for ANSI mode can
+move to it, and a &lt;code&gt;try_*&lt;/code&gt; function can share its implementation with the plain one, as &lt;code&gt;parse_url&lt;/code&gt;
+and &lt;code&gt;try_parse_url&lt;/code&gt; now do.&lt;/p&gt;
+&lt;h3 id="a-spark-compatible-cast"&gt;A Spark-compatible &lt;code&gt;CAST&lt;/code&gt;&lt;a class="headerlink" href="#a-spark-compatible-cast" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h3&gt;
+&lt;p&gt;Comet implements Spark's &lt;code&gt;CAST&lt;/code&gt; in its own code, and we have started porting it to this crate
+(&lt;a href="https://github.com/apache/datafusion-spark/issues/88"&gt;#88&lt;/a&gt;). This release adds the framework that each cast will use (&lt;a href="https://github.com/apache/datafusion-spark/pull/304"&gt;#304&lt;/a&gt;):&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;SparkError&lt;/code&gt;, a typed error for Spark's error classes, such as &lt;code&gt;CAST_INVALID_INPUT&lt;/code&gt; and
+  &lt;code&gt;CAST_OVERFLOW&lt;/code&gt;, with messages that match Spark 4.2.0's. Callers such as Comet can recover the
+  error class without parsing the message.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;SparkTimeZone&lt;/code&gt;, which accepts the time zones Spark accepts, including Java short IDs such as
+  &lt;code&gt;PST&lt;/code&gt;, and resolves daylight-saving gaps and overlaps the way Java does.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;spark_cast()&lt;/code&gt;, the cast kernel, which takes an &lt;code&gt;EvalMode&lt;/code&gt; and the session time zone.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;code&gt;spark_cast(expr, 'type')&lt;/code&gt; in SQL now parses any Spark type name, including &lt;code&gt;decimal(10, 2)&lt;/code&gt;,
+&lt;code&gt;timestamp_ntz&lt;/code&gt; and &lt;code&gt;array&amp;lt;struct&amp;lt;a: int&amp;gt;&amp;gt;&lt;/code&gt;, and calls the kernel (&lt;a href="https://github.com/apache/datafusion-spark/pull/317"&gt;#317&lt;/a&gt;). A cast that hasn't
+been ported yet returns a "not implemented" error, rather than falling back to Arrow's cast and
+returning a result that differs from Spark's.&lt;/p&gt;
+&lt;h3 id="division"&gt;Division&lt;a class="headerlink" href="#division" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;SELECT 1 / 2&lt;/code&gt; used to return &lt;code&gt;0&lt;/code&gt;, while Spark returns &lt;code&gt;0.5&lt;/code&gt;. With the crate's &lt;code&gt;sql&lt;/code&gt; feature
+enabled, the Spark planner now plans &lt;code&gt;/&lt;/code&gt; on non-decimal numbers as a Spark division that casts both
+sides to &lt;code&gt;DOUBLE&lt;/code&gt;. It returns NULL for a zero divisor with ANSI mode off, and raises an error with
+ANSI mode on (&lt;a href="https://github.com/apache/datafusion-spark/pull/66"&gt;#66&lt;/a&gt;).&lt;/p&gt;
+&lt;h2 id="new-functions"&gt;New functions&lt;a class="headerlink" href="#new-functions" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;New in this release:&lt;/p&gt;
+&lt;table class="table"&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;Category&lt;/th&gt;
+&lt;th&gt;Functions&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;Array&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;array_insert&lt;/code&gt;, &lt;code&gt;array_max&lt;/code&gt;, &lt;code&gt;array_min&lt;/code&gt;, &lt;code&gt;array_position&lt;/code&gt;, &lt;code&gt;array_remove&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Math&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;bround&lt;/code&gt;, &lt;code&gt;log1p&lt;/code&gt;, &lt;code&gt;nanvl&lt;/code&gt;, &lt;code&gt;positive&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Comparison&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;greatest&lt;/code&gt;, &lt;code&gt;least&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Date and time&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;date_from_unix_date&lt;/code&gt;, &lt;code&gt;dayname&lt;/code&gt;, &lt;code&gt;dayofweek&lt;/code&gt;, &lt;code&gt;make_date&lt;/code&gt;, &lt;code&gt;make_time&lt;/code&gt;, &lt;code&gt;timestamp_micros&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;String&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;contains&lt;/code&gt;, &lt;code&gt;find_in_set&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Hashing&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;hash&lt;/code&gt; (Murmur3)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;JSON&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;json_array_length&lt;/code&gt;, &lt;code&gt;to_json&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Variant&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;is_variant_null&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;There are also 23 bug fixes that make existing functions match Spark, including &lt;code&gt;pow&lt;/code&gt;, &lt;code&gt;atan2&lt;/code&gt;
+with &lt;code&gt;-0.0&lt;/code&gt;, &lt;code&gt;pmod&lt;/code&gt;, &lt;code&gt;expm1&lt;/code&gt; (which now uses fdlibm's algorithm, as Spark does), &lt;code&gt;unbase64&lt;/code&gt;,
+&lt;code&gt;encode&lt;/code&gt;, &lt;code&gt;url_decode&lt;/code&gt; and &lt;code&gt;format_string&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;Most functions are now documented with &lt;code&gt;#[user_doc]&lt;/code&gt;, and the &lt;a href="https://github.com/apache/datafusion-spark/blob/v56.1.0/docs/functions/README.md"&gt;function reference&lt;/a&gt;, which covers
+125 functions, is generated from those docs. Each entry describes how the function differs from the
+DataFusion built-in of the same name, if there is one.&lt;/p&gt;
+&lt;h2 id="getting-started"&gt;Getting started&lt;a class="headerlink" href="#getting-started" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;Add the crate alongside DataFusion 56. The &lt;code&gt;sql&lt;/code&gt; feature is only needed for Spark's &lt;code&gt;/&lt;/code&gt; in SQL:&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-toml"&gt;[dependencies]
+datafusion = "56"
+datafusion-spark = { version = "56.1", features = ["core", "sql"] }
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;Then register the Spark functions after DataFusion's defaults, so that they replace the DataFusion
+functions with the same name:&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-rust"&gt;use datafusion::execution::SessionStateBuilder;
+use datafusion::prelude::SessionContext;
+use datafusion_spark::SessionStateBuilderSpark;
+
+let state = SessionStateBuilder::new()
+    .with_default_features()
+    .with_spark_features()
+    .build();
+let ctx = SessionContext::new_with_state(state);
+
+// `sha2` now has Spark semantics
+let df = ctx.sql("SELECT sha2('Spark', 256)").await?;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h2 id="thank-you"&gt;Thank you&lt;a class="headerlink" href="#thank-you" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;Thank you to everyone who contributed to this release:&lt;/p&gt;
+&lt;p&gt;Andy Grove, compiler-segfault, Kazantsev Maksim, mattsu, Muhammad Umar Nadeem, Reda Araar,
+Rishabh Bhardwaj, Ritesh17rb, Roopesh S, Sanghoon, Sergey Zhukov, Shaurya Jain, Subodh, Wali Ahed
+Hussain, Xander and Yupsecous.&lt;/p&gt;
+&lt;p&gt;Thank you to Bhargava Vadlamani for serving as release manager, and to everyone who reviewed pull
+requests, filed issues, and took part in the discussion about moving the crate.&lt;/p&gt;
+&lt;h2 id="get-involved"&gt;Get involved&lt;a class="headerlink" href="#get-involved" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;Open problems include porting the rest of Comet's &lt;code&gt;CAST&lt;/code&gt;, fixing the
+known differences marked in the test files, typing numeric literals the way Spark does (&lt;a href="https://github.com/apache/datafusion-spark/issues/97"&gt;#97&lt;/a&gt;), and
+supporting behavior that differs between Spark versions (&lt;a href="https://github.com/apache/datafusion-spark/issues/16"&gt;#16&lt;/a&gt;). If you work with Spark and want to
+help, see the &lt;a href="https://github.com/apache/datafusion-spark/blob/main/CONTRIBUTING.md"&gt;contributor guide&lt;/a&gt; and the &lt;a href="https://github.com/apache/datafusion-spark/issues"&gt;open issues&lt;/a&gt;.&lt;/p&gt;</content><category term="blog"/></entry><entry><title>Apache DataFusion 56.0.0 Released</title><link href="https://datafusion.apache.org/blog/2026/11/29/datafusion-56.0.0" rel="alternate"/><published>2026-11-29T00:00:00+00:00</published><updated>2026-11-29T00:00:00+00:00</updated><author><name>pmc</name></author><id>tag:datafusion.apache.org,2026-11-29:/blog/2026/11/29/datafusion-56.0.0</id><summary type="html">&lt;!--
 {% comment %}
 Licensed to the Apache Software Foundation (ASF) under one or more
 contributor license agreements.  See the NOTICE file distributed with
