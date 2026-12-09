@@ -228,33 +228,27 @@ default sort-based plan.
 
 ## Performance
 
-How does the speedup change as the number of groups grows? Four H2O window
-queries read the same 10 million rows from Parquet and use `ROW_NUMBER()` to
-keep the two largest `v2` values in each group. Only the grouping key changes,
-from `id3 % 100` to `id3 % 100000`. [Benchmark SQL][h2o-window-sql]
+DataFusion’s modified H2O window benchmark uses `ROW_NUMBER()` to find the two
+largest `v2` values per group in 10 million rows Parquet input file, and is over
+5x faster in some cases.
 
-The PR that enabled the optimization by default for DataFusion 57 timed both
-plans on the same binary on an Apple M4 Max. Each time is the median of five
-`dfbench h2o` iterations. Speedup is the disabled time divided by the enabled
-time. [PR #27197][#27197]
 
-| Query | Window partitions | Disabled | Enabled | Speedup |
-|-------|------------------:|---------:|--------:|--------:|
-| Q14   |               100 | 190.8 ms | 35.9 ms |   5.32× |
-| Q15   |             1,000 | 173.6 ms | 35.7 ms |   4.86× |
-| Q16   |            10,000 | 149.7 ms | 33.0 ms |   4.54× |
-| Q17   |           100,000 | 151.1 ms | 49.1 ms |   3.08× |
+| Query | Window partition key | Disabled | Enabled | Speedup |
+|-------|----------------------|---------:|--------:|--------:|
+| Q13   | `id2`                | 127.4 ms | 25.8 ms |   4.93× |
+| Q14   | `id3 % 100`          | 190.8 ms | 35.9 ms |   5.32× |
+| Q15   | `id3 % 1000`         | 173.6 ms | 35.7 ms |   4.86× |
+| Q16   | `id3 % 10000`        | 149.7 ms | 33.0 ms |   4.54× |
+| Q17   | `id3 % 100000`       | 151.1 ms | 49.1 ms |   3.08× |
 
-The project's benchmark runner also saw a speedup on Q17. On the same
-10-million-row workload, its fastest run fell from 218.24 ms to 76.73 ms
-(2.84×). [Benchmark runner results][h2o-window-ci]
+**Table 1**: median elapsed
+times over five runs on an Apple M4 Max, 
+with the optimization disabled and enabled. See [Benchmark SQL][h2o-window-sql], 
+[results from PR #27197][#27197] for more details. 
 
-Earlier versions struggled at 100,000 groups. A change in DataFusion 56 let
-the heaps share storage and copy only the rows admitted from each batch. In
-that PR's measurements at 100,000 groups, `ROW_NUMBER()` went from using
-2.16× as much CPU as the sort plan to using about half. A follow-up applied
-the same technique to `RANK()`. [PR #25730][#25730], [PR #25968][#25968]
-
+The same benchmark showed a similar pattern for `RANK()` and `DENSE_RANK()`.
+Both ran faster with the optimization enabled across all tested group counts,
+including queries with many ties. [PR #27197][#27197]
 
 ## Acknowledgements
 
@@ -456,7 +450,7 @@ physical_plan
 ## Appendix 3: Running the benchmark with datafusion-cli
 
 From the `benchmarks` directory of an Apache DataFusion checkout, generate the
-small H2O window dataset once. The generator uses `uv`. The following commands
+small H2O join dataset used by the window queries. The generator uses `uv`. The following commands
 use the `datafusion-cli` on your `PATH`.
 
 ```sh
@@ -464,13 +458,13 @@ datafusion-cli --version
 ./bench.sh data h2o_small_window_parquet
 ```
 
-Run Q14–Q17 against the same Parquet file with the flag off and on. The CLI
+Run Q13–Q17 against the same Parquet file with the flag off and on. The CLI
 fetches every row. `--maxrows 0` suppresses table display so printing up to
 200,000 result rows does not dominate the timings.
 
 ```bash
 setup="CREATE EXTERNAL TABLE large STORED AS PARQUET LOCATION 'data/h2o/J1_1e7_1e7_NA.parquet';"
-for q in 14 15 16 17; do
+for q in 13 14 15 16 17; do
     query=$(awk -v q="$q" '/^SELECT / {n++} n == q && !/^--/' queries/h2o/window.sql)
     for enabled in false true; do
         setting="SET datafusion.optimizer.enable_window_topn = $enabled;"
@@ -538,22 +532,11 @@ optimization is off by default because it may be slower for some queries.
 [target-partitions]: https://datafusion.apache.org/user-guide/configs.html#:~:text=datafusion.execution.target_partitions
 [partitioned-topk-source]: https://github.com/apache/datafusion/blob/main/datafusion/physical-plan/src/sorts/partitioned_topk.rs
 [window-topn-source]: https://github.com/apache/datafusion/blob/main/datafusion/physical-optimizer/src/window_topn.rs
-[h2o-window-sql]: https://github.com/apache/datafusion/blob/4ca40d9107fa760704e7717fe0fa542bd5ed6047/benchmarks/queries/h2o/window.sql#L121-L150
-[h2o-window-ci]: https://github.com/apache/datafusion/pull/27197#issuecomment-6721235773
+[h2o-window-sql]: https://github.com/apache/datafusion/blob/4ca40d9107fa760704e7717fe0fa542bd5ed6047/benchmarks/queries/h2o/window.sql#L114-L150
 [#6899]: https://github.com/apache/datafusion/issues/6899
-[#21479]: https://github.com/apache/datafusion/pull/21479
-[#22885]: https://github.com/apache/datafusion/pull/22885
-[#23096]: https://github.com/apache/datafusion/pull/23096
-[#23869]: https://github.com/apache/datafusion/pull/23869
-[#24591]: https://github.com/apache/datafusion/pull/24591
-[#25730]: https://github.com/apache/datafusion/pull/25730
-[#25968]: https://github.com/apache/datafusion/pull/25968
 [#26133]: https://github.com/apache/datafusion/pull/26133
 [#27197]: https://github.com/apache/datafusion/pull/27197
-[#24608]: https://github.com/apache/datafusion/issues/24608
 [#24060]: https://github.com/apache/datafusion/issues/24060
-[#27233]: https://github.com/apache/datafusion/issues/27233
-[@alamb]: https://github.com/alamb
 [@SubhamSinghal]: https://github.com/SubhamSinghal
 [@2010YOUY01]: https://github.com/2010YOUY01
 [@kosiew]: https://github.com/kosiew
