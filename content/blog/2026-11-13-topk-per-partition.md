@@ -41,17 +41,18 @@ the top two rows per group 3.08× to 5.32× faster than the sort-based plan.
 
 <div class="text-center">
 <img src="/blog/images/topk-per-partition/row-number-speedup.svg" class="img-fluid"
-     alt="Bar chart of ROW_NUMBER speedup: 5.32× at 100 partitions, 4.86× at 1,000, 4.54× at 10,000, and 3.08× at 100,000." />
+     alt="Bar chart of ROW_NUMBER speedup: 5.32× at 100 window partitions, 4.86× at 1,000, 4.54× at 10,000, and 3.08× at 100,000." />
 </div>
 
-**Figure 1** For Q14–Q17, the speedup falls from 5.32× to 3.08× as the
-number of window partitions grows from 100 to 100,000. See the [performance section](#performance) for more details.
+**Figure 1.** Speedup for Top-K queries using `ROW_NUMBER()`
+as the number of window partitions grows from 100 to 100,000.
+See the [performance section](#performance) for more details.
 
 
-To compute the answer for a query like  "find the three best-selling products in each category", 
-the engine must first rank the rows within each category, and 
+To answer a query like “find the three highest-revenue products in each category,”
+the engine must rank the rows within each category and
 return the top three rows in each category, discarding the rest. In SQL,
-this can be written using the [`row_number` window function][row-number-docs] and a
+this can be written using the [`ROW_NUMBER()` window function][row-number-docs] and a
 filter:
 
 ```sql
@@ -64,15 +65,15 @@ SELECT * FROM (
 ) WHERE rn <= 3;               -- 4. Keep the top 3 rows per window partition
 ```
 
-Semantically, this query 
+The query has four steps.
 
-1. Divides `sales` into window partitions, one per distinct `category` (`PARTITION BY`).
-2. Orders the rows within each window partition by `revenue` (`ORDER BY revenue DESC`).
-3. Adds the row number (`1`, `2`, `3`, `4`, ...) as a new column (`ROW_NUMBER()`).
-4. Removes all rows where `row_number` is greater than `3` (`WHERE rn <= 3`).
+1. Divide `sales` into window partitions, one per distinct `category` (`PARTITION BY`).
+2. Order the rows within each window partition by descending `revenue` (`ORDER BY revenue DESC`).
+3. Add the row number (`1`, `2`, `3`, `4`, ...) as a new column (`ROW_NUMBER()`).
+4. Remove all rows where `rn` is greater than `3` (`WHERE rn <= 3`).
 
-For example, given two window partitions (`category = 'books'` and `category =
-'magazines'`) here are the rows that are returned after the filter:
+For example, the table shows which rows the filter keeps for two window
+partitions, `category = 'books'` and `category = 'magazines'`.
 
 | category    | revenue |      rn | returned? |
 |-------------|--------:|--------:|-----------|
@@ -91,7 +92,7 @@ For example, given two window partitions (`category = 'books'` and `category =
 
 A key observation is that only the top `3` rows for each window partition are
 needed. Quickly deciding which rows to
-discard, similarly to the [Top-K optimization][top-k] optimization, can significantly improve
+discard, similarly to the [Top-K optimization][top-k], can significantly improve
 performance for such queries.
 
 ## General Window Function Evaluation
@@ -106,7 +107,7 @@ Each execution partition independently sorts its rows by the
 `PARTITION BY` keys followed by the `ORDER BY` keys<sup id="fn2">[2](#footnote2)</sup>
 and then evaluates the window function within each window partition.
 
-The plan for the query above looks like this 
+The plan for the query above is shown below.
 
 ```text
 ProjectionExec: *
@@ -119,16 +120,16 @@ ProjectionExec: *
 
 Visually:
 
-<!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo --> 
+<!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo -->
 <div class="text-center">
 <img src="/blog/images/topk-per-partition/original-query-plan.svg" class="img-fluid w-100"
      alt="Read from bottom to top. Scan sales, hash by category into 16 execution partitions, and sort each independently. Number the rows within each category, keep rows with rn &lt;= 3, and project the result." />
 </div>
 
-**Figure 2** The plan first uses `RepartitionExec` to hash the rows by category into 
-multiple execution partitions. Each execution partition sorts its rows in parallel by
-`(category ASC, revenue DESC)`, so each category is clustered together and
-ordered by descending `revenue`. [`ROW_NUMBER()`][row-number-source] starts at
+**Figure 2.** The plan uses `RepartitionExec` to hash the rows by category into
+execution partitions. These can sort their rows in parallel by
+`(category ASC, revenue DESC)`, so the rows for each category are grouped
+together and ordered by descending revenue. [`ROW_NUMBER()`][row-number-source] starts at
 1 for each category, and the filter keeps its first three rows.
 
 Many operators in this plan do work that is discarded:
@@ -150,19 +151,19 @@ While wasteful for this example, the generic plan works for arbitrary sort based
 
 ## Optimized Evaluation
 
-To speed up this type of query, DataFusion now includes a specialized operator for this pattern called
-[`PartitionedTopKExec`][partitioned-topk-source].  With the new operator, the plan becomes:
+To speed up this type of query, DataFusion now includes a specialized operator called
+[`PartitionedTopKExec`][partitioned-topk-source]. With the new operator, the plan becomes:
 
 ```text
 ProjectionExec: *
   PartitionedTopKExec: fn=row_number, fetch=3, partition=[category], order=[revenue DESC], emit=[rn]
-    RepartitionExec: partitioning=Hash([category], ...)
+    RepartitionExec: partitioning=Hash([category], 16)
       DataSourceExec: table = sales
 ```
 
 Again, visually:
 
-<!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo --> 
+<!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo -->
 <div class="text-center">
 <img src="/blog/images/topk-per-partition/new-query-plan.svg" class="img-fluid w-100"
      alt="New plan, read from bottom to top. Scan sales and hash repartition by category. PartitionedTopKExec keeps the three highest-revenue rows per category and emits their row numbers as rn. ProjectionExec returns the requested columns." />
@@ -176,28 +177,28 @@ assigning row numbers as it generates output ([#26133]).<sup id="fn4">[4](#footn
 The input for our example might arrive with the 10,000 books interleaved
 with magazine sales as follows:
 
-| category    | revenue | current `books` heap | action                       |
-|-------------|--------:|----------------------|------------------------------|
-| `books`     |   `100` | `[100]`              | Keep                         |
-| `magazines` |   `100` | `[100]`              | —                            |
-| `books`     |   `250` | `[100, 250]`         | Keep                         |
-| `magazines` |   `300` | `[100, 250]`         | —                            |
-| `books`     |   `200` | `[100, 200, 250]`    | Keep                         |
-| `magazines` |   `100` | `[100, 200, 250]`    | —                            |
-| `magazines` |   `200` | `[100, 200, 250]`    | —                            |
-| `books`     |   `300` | `[200, 250, 300]`    | Keep `300` and evict `100`    |
-| `magazines` |   `400` | `[200, 250, 300]`    | —                            |
+| category    | revenue | current `books` heap | action                         |
+|-------------|--------:|----------------------|--------------------------------|
+| `books`     |   `100` | `[100]`              | Keep                           |
+| `magazines` |   `100` | `[100]`              | —                              |
+| `books`     |   `250` | `[100, 250]`         | Keep                           |
+| `magazines` |   `300` | `[100, 250]`         | —                              |
+| `books`     |   `200` | `[100, 200, 250]`    | Keep                           |
+| `magazines` |   `100` | `[100, 200, 250]`    | —                              |
+| `magazines` |   `200` | `[100, 200, 250]`    | —                              |
+| `books`     |   `300` | `[200, 250, 300]`    | Keep `300` and evict `100`     |
+| `magazines` |   `400` | `[200, 250, 300]`    | —                              |
 | `books`     |   `150` | `[200, 250, 300]`    | Discard (`150` is below `200`) |
-| …           |       … | …                    | …                            |
-| `magazines` |    `90` | `[200, 250, 300]`    | —                            |
+| …           |       … | …                    | …                              |
+| `magazines` |    `90` | `[200, 250, 300]`    | —                              |
 | `books`     |    `50` | `[200, 250, 300]`    | Discard (`50` is below `200`)  |
-| `magazines` |    `80` | `[200, 250, 300]`    | —                            |
-| …           |       … | …                    | …                            |
+| `magazines` |    `80` | `[200, 250, 300]`    | —                              |
+| …           |       … | …                    | …                              |
 
 The `PartitionedTopKExec` operator uses a heap to track the current top values
 for each window partition:
 
-<!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo --> 
+<!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo -->
 <div class="text-center mt-3">
 <img src="/blog/images/topk-per-partition/books-heap.gif" class="img-fluid w-100"
      alt="In the books heap, 300 evicts 100, 200 becomes the root, and 150 is discarded. Beside it, the magazines heap holds 200 at the root with children 300 and 400 throughout." />
@@ -218,7 +219,7 @@ id="fn5">[5](#footnote5)</sup>
 
 |           | Time         | Memory                                                   |
 |-----------|--------------|----------------------------------------------------------|
-| Original  | `O(N log N)` | `O(N)`<sup id="fn6">[6](#footnote6)</sup>                |
+| Original  | `O(N log N)` | `O(N × row_size)`<sup id="fn6">[6](#footnote6)</sup>     |
 | Optimized | `O(N log K)` | `O(K × P × row_size)`<sup id="fn7">[7](#footnote7)</sup> |
 
 ## Enabling the Optimized Plan
@@ -251,36 +252,34 @@ performance is better in all cases. Note that the results for `RANK()` and
 | Q16   | `id3 % 10000`  |          10,000 | 149.7 ms | 33.0 ms |   4.54× |
 | Q17   | `id3 % 100000` |         100,000 | 151.1 ms | 49.1 ms |   3.08× |
 
-**Table 1**: Median query runtimes for `ROW_NUMBER()` queries
-over five runs on an M4 Max, 
-with the optimization disabled and enabled. See [Benchmark SQL][h2o-window-sql], 
-[results from PR #27197][#27197] for more details.  
+**Table 1.** Median runtimes for `ROW_NUMBER()` queries over five runs on an
+M4 Max with the optimization disabled and enabled. See the [benchmark SQL][h2o-window-sql]
+and [results from PR #27197][#27197] for details.
 
 ## Acknowledgements
 
 This feature was largely implemented by [@SubhamSinghal] across a long series of
 PRs, with reviews from [@2010YOUY01] and [@kosiew]. [@jayzhan211] drove
 the memory optimizations, and further contributions came from
-[@saadtajwar], [@stuhood], [@viirya], and [@zhuqi-lucas]. 
+[@saadtajwar], [@stuhood], [@viirya], and [@zhuqi-lucas].
 
-## Future Work and Get Involved
+## Future Work and How to Get Involved
 
-The original feature request was filed in 2023 ([#6899]) and we have collected a
-list of [Further Top-K optimizations for window partitions][#24060] for the
-remaining improvements.
-
+The original feature request was filed in 2023 ([#6899]), and we have collected a
+list of [further Top-K optimizations for window partitions][#24060] 
+to work on.
 If you want to help, try running your queries on DataFusion 56 using
 `datafusion.optimizer.enable_window_topn = true` and tell us how it goes. If you
-see a regression please report it.
+see a regression, please report it.
 
 As always, we invite you to learn more by visiting the [DataFusion](https://datafusion.apache.org/index.html) project page, and join the
 conversation on [GitHub](https://github.com/apache/datafusion/) or
 [Slack or Discord](https://datafusion.apache.org/contributor-guide/communication.html).
 
-## Appendix 1: Generalized Parallel Window Function Evaluation 
+## Appendix 1: Generalized Parallel Window Function Evaluation
 
 This example illustrates how DataFusion parallelizes the evaluation of arbitrary
-window functions. Here `RepartitionExec` hashes the 100 categories into 16
+window functions. In this plan, `RepartitionExec` hashes the 100 categories into 16
 execution partitions. Each execution partition sorts its own rows and evaluates
 `ROW_NUMBER()` separately for each window partition it contains.
 
@@ -309,7 +308,7 @@ FROM (
 WHERE rn <= 3;
 ```
 
-The resulting plan is as follows (read it from the bottom to the top).
+Read the resulting plan from bottom to top.
 
 ```sql
 physical_plan
@@ -360,7 +359,7 @@ physical_plan
 │             ROW           │
 └─────────────┬─────────────┘
 ┌─────────────┴─────────────┐
-│          SortExec         │   <--- Sort each execution partition 
+│          SortExec         │   <--- Sort each execution partition
 │    --------------------   │        independently.
 │ category@1 ASC NULLS LAST,│
 │   revenue@2 DESC, sale_id │
@@ -385,7 +384,8 @@ physical_plan
 
 ## Appendix 2: Specialized Top-K per Window Partition Operator
 
-Using the same setup and query as in Appendix 1, but with the optimization enabled, the plan becomes:
+Using the same setup as in Appendix 1, enable the optimization and rerun the
+same `EXPLAIN` query.
 
 ```sql
 SET datafusion.optimizer.enable_window_topn = true;
@@ -435,7 +435,7 @@ physical_plan
 │        [category@1]       │
 └─────────────┬─────────────┘
 ┌─────────────┴─────────────┐
-│      RepartitionExec      │   <--- Hash by category into 16 execution 
+│      RepartitionExec      │   <--- Hash by category into 16 execution
 │    --------------------   │        partitions.
 │ partition_count(in->out): │
 │          16 -> 16         │
@@ -452,57 +452,19 @@ physical_plan
 ```
 
 
-
-## Appendix 3: Running the benchmark with datafusion-cli
-
-From the `benchmarks` directory of an Apache DataFusion checkout, generate the
-small H2O join dataset used by the window queries. The generator uses `uv`. The following commands
-use the `datafusion-cli` on your `PATH`.
-
-```sh
-datafusion-cli --version
-./bench.sh data h2o_small_window_parquet
-```
-
-Run Q14–Q17 against the same Parquet file with the flag off and on. The CLI
-fetches every row. `--maxrows 0` suppresses table display so printing up to
-200,000 result rows does not dominate the timings.
-
-```bash
-setup="CREATE EXTERNAL TABLE large STORED AS PARQUET LOCATION 'data/h2o/J1_1e7_1e7_NA.parquet';"
-for q in 14 15 16 17; do
-    query=$(awk -v q="$q" '/^SELECT / {n++} n == q && !/^--/' queries/h2o/window.sql)
-    for enabled in false true; do
-        setting="SET datafusion.optimizer.enable_window_topn = $enabled;"
-        datafusion-cli --format table --maxrows 0 -c "$setup" "$setting" \
-            "$query" "$query" "$query" "$query" "$query" "$query" |
-            awk '/row\(s\) fetched/ {rows=$1} /^Elapsed/ && rows > 0 && ++runs > 1 {print $2}' |
-            sort -n | awk -v q="$q" -v flag="$enabled" '
-                NR == 3 {median=$1}
-                END {if (NR != 5) exit 1; print "Q" q, "enabled=" flag, median * 1000 " ms"}' || exit 1
-    done
-done
-```
-
-Each session warms up once and reports the median of the next five CLI elapsed
-times. Divide the two medians for each query to compare with the PR. To inspect
-the plan, run `datafusion-cli -c "$setup" "$setting" "EXPLAIN FORMAT INDENT $query"`
-inside the inner loop. Look for `SortExec` and `BoundedWindowAggExec` with the
-flag off and `PartitionedTopKExec` with it on.
-
-<a id="footnote1"></a><sup>[1](#fn1)</sup> Database systems group , partition, and
+<a id="footnote1"></a><sup>[1](#fn1)</sup> Database systems group, partition, and
 shard data for different purposes, so overlap in terminology is almost inevitable.
 In this post, we use the term **window partition** to mean the set of rows with the same SQL `PARTITION BY` values.
 In our example, all books form one window partition and all magazines form another.
 We use the term **execution partition** to mean a stream of data that a DataFusion operator can
-process independently, which is controlled by the [`target_partitions` setting][target-partitions]
-setting. For example, by default on a 16 core machine, DataFusion will use 16 execution partitions, 
-each processed independently on a separate core.
+process independently. The [`target_partitions` setting][target-partitions]
+controls how many execution partitions DataFusion aims to use. For example,
+on a 16-core machine, the default target is 16 execution partitions.
 
 <a id="footnote2"></a><sup>[2](#fn2)</sup> When a query has multiple window
 functions, the [planner][window-planner] finds the minimum number of sort operations
 required, including recognizing when one window's sort key is a prefix of another's
-to reuse the same ordering. 
+to reuse the same ordering.
 
 <a id="footnote3"></a><sup>[3](#fn3)</sup> In this post, we use **N**
 to mean the number of input rows, **P** the number of window partitions,
@@ -513,7 +475,7 @@ and **K** the number of rows requested per window partition (3 in the example qu
 slightly.
 
 <a id="footnote5"></a><sup>[5](#fn5)</sup> However, as in any database system, turning a
-better algorithm into actually faster queries takes careful engineering.
+better algorithm into faster queries takes careful engineering.
 
 <a id="footnote6"></a><sup>[6](#fn6)</sup> An in-memory sort keeps all `N` input rows.
 
