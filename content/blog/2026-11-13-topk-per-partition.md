@@ -38,6 +38,16 @@ On a 10-million-row benchmark, DataFusion's partitioned Top-K operator found
 the top two rows per group 3.08× to 5.32× faster than the sort-based plan.
 [Benchmark results from PR #27197][#27197]
 
+
+<div class="text-center">
+<img src="/blog/images/topk-per-partition/row-number-speedup.svg" class="img-fluid"
+     alt="Bar chart of ROW_NUMBER speedup: 5.32× at 100 partitions, 4.86× at 1,000, 4.54× at 10,000, and 3.08× at 100,000." />
+</div>
+
+**Figure 1** For Q14–Q17, the speedup falls from 5.32× to 3.08× as the
+number of window partitions grows from 100 to 100,000. See the [performance section](#performance) for more details.
+
+
 To compute the answer for a query like  "find the three best-selling products in each category", 
 the engine must first rank the rows within each category, and 
 return the top three rows in each category, discarding the rest. In SQL,
@@ -115,7 +125,7 @@ Visually:
      alt="Read from bottom to top. Scan sales, hash by category into 16 execution partitions, and sort each independently. Number the rows within each category, keep rows with rn &lt;= 3, and project the result." />
 </div>
 
-**Figure 1** The plan first uses `RepartitionExec` to hash the rows by category into 
+**Figure 2** The plan first uses `RepartitionExec` to hash the rows by category into 
 multiple execution partitions. Each execution partition sorts its rows in parallel by
 `(category ASC, revenue DESC)`, so each category is clustered together and
 ordered by descending `revenue`. [`ROW_NUMBER()`][row-number-source] starts at
@@ -158,7 +168,7 @@ Again, visually:
      alt="New plan, read from bottom to top. Scan sales and hash repartition by category. PartitionedTopKExec keeps the three highest-revenue rows per category and emits their row numbers as rn. ProjectionExec returns the requested columns." />
 </div>
 
-**Figure 2**: The optimized plan first reads and repartitions the unsorted data 
+**Figure 3**: The optimized plan first reads and repartitions the unsorted data 
 and then feeds it directly into `PartitionedTopKExec` which internally
 keeps track of surviving rows in each window partition, 
 assigning row numbers as it generates output ([#26133]).<sup id="fn4">[4](#footnote4)</sup>
@@ -193,7 +203,7 @@ for each window partition:
      alt="In the books heap, 300 evicts 100, 200 becomes the root, and 150 is discarded. Beside it, the magazines heap holds 200 at the root with children 300 and 400 throughout." />
 </div>
 
-**Figure 3** Keeping the `books` heap updated as unsorted rows arrive. 
+**Figure 4** Keeping the `books` heap updated as unsorted rows arrive. 
 The heap starts with the
 values `100`, `200`, and `250`. When `300` arrives, the smallest current
 value (`100`) is evicted. When the next value (`150`), arrives, it is discarded
@@ -228,27 +238,23 @@ default sort-based plan.
 
 ## Performance
 
-DataFusion’s modified H2O window benchmark uses `ROW_NUMBER()` to find the two
-largest `v2` values per group in 10 million rows Parquet input file, and is over
-5x faster in some cases.
+We measured the performance improvement using DataFusion’s modified H2O window
+benchmark. Each query uses `ROW_NUMBER()` to find the two largest `v2` values
+per group in 10 million row Parquet input file. With the optimization enabled,
+performance is better in all cases. Note that the results for `RANK()` and
+`DENSE_RANK()` are similar.
 
+| Query | Partition key  | Partition count | Disabled | Enabled | Speedup |
+|-------|----------------|----------------:|---------:|--------:|--------:|
+| Q14   | `id3 % 100`    |             100 | 190.8 ms | 35.9 ms |   5.32× |
+| Q15   | `id3 % 1000`   |           1,000 | 173.6 ms | 35.7 ms |   4.86× |
+| Q16   | `id3 % 10000`  |          10,000 | 149.7 ms | 33.0 ms |   4.54× |
+| Q17   | `id3 % 100000` |         100,000 | 151.1 ms | 49.1 ms |   3.08× |
 
-| Query | Window partition key | Disabled | Enabled | Speedup |
-|-------|----------------------|---------:|--------:|--------:|
-| Q13   | `id2`                | 127.4 ms | 25.8 ms |   4.93× |
-| Q14   | `id3 % 100`          | 190.8 ms | 35.9 ms |   5.32× |
-| Q15   | `id3 % 1000`         | 173.6 ms | 35.7 ms |   4.86× |
-| Q16   | `id3 % 10000`        | 149.7 ms | 33.0 ms |   4.54× |
-| Q17   | `id3 % 100000`       | 151.1 ms | 49.1 ms |   3.08× |
-
-**Table 1**: median elapsed
-times over five runs on an Apple M4 Max, 
+**Table 1**: Median query runtimes for `ROW_NUMBER()` queries
+over five runs on an M4 Max, 
 with the optimization disabled and enabled. See [Benchmark SQL][h2o-window-sql], 
-[results from PR #27197][#27197] for more details. 
-
-The same benchmark showed a similar pattern for `RANK()` and `DENSE_RANK()`.
-Both ran faster with the optimization enabled across all tested group counts,
-including queries with many ties. [PR #27197][#27197]
+[results from PR #27197][#27197] for more details.  
 
 ## Acknowledgements
 
@@ -458,13 +464,13 @@ datafusion-cli --version
 ./bench.sh data h2o_small_window_parquet
 ```
 
-Run Q13–Q17 against the same Parquet file with the flag off and on. The CLI
+Run Q14–Q17 against the same Parquet file with the flag off and on. The CLI
 fetches every row. `--maxrows 0` suppresses table display so printing up to
 200,000 result rows does not dominate the timings.
 
 ```bash
 setup="CREATE EXTERNAL TABLE large STORED AS PARQUET LOCATION 'data/h2o/J1_1e7_1e7_NA.parquet';"
-for q in 13 14 15 16 17; do
+for q in 14 15 16 17; do
     query=$(awk -v q="$q" '/^SELECT / {n++} n == q && !/^--/' queries/h2o/window.sql)
     for enabled in false true; do
         setting="SET datafusion.optimizer.enable_window_topn = $enabled;"
