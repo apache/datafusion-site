@@ -1,0 +1,645 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>Apache DataFusion Blog - Vadim Lazuk, Andrew Lamb (InfluxData)</title><link href="https://datafusion.apache.org/blog/" rel="alternate"/><link href="https://datafusion.apache.org/blog/feeds/vadim-lazuk-andrew-lamb-influxdata.atom.xml" rel="self"/><id>https://datafusion.apache.org/blog/</id><updated>2026-11-13T00:00:00+00:00</updated><entry><title>Optimizing Top-K Per Group Queries in Apache DataFusion</title><link href="https://datafusion.apache.org/blog/2026/11/13/topk-per-partition" rel="alternate"/><published>2026-11-13T00:00:00+00:00</published><updated>2026-11-13T00:00:00+00:00</updated><author><name>&lt;a href="https://github.com/Inf1mum"&gt;Vadim Lazuk&lt;/a&gt;, &lt;a href="https://github.com/alamb"&gt;Andrew Lamb&lt;/a&gt; (InfluxData)</name></author><id>tag:datafusion.apache.org,2026-11-13:/blog/2026/11/13/topk-per-partition</id><summary type="html">&lt;!--
+{% comment %}
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements.  See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to you under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License.  You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+{% endcomment %}
+--&gt;
+
+&lt;style&gt;
+.main-content code {
+    /* Keep SQL operators like &lt;= visible as two characters when rendered. */
+    font-variant-ligatures: none;
+}
+&lt;/style&gt;
+&lt;p&gt;On a 10-million-row benchmark, DataFusion's partitioned Top-K operator found
+the top two rows per group 3.08× to 5.32× faster than the sort-based plan.
+&lt;a href="https://github.com/apache/datafusion/pull/27197"&gt;Benchmark results from PR #27197&lt;/a&gt;&lt;/p&gt;
+&lt;div class="text-center"&gt;
+&lt;img alt="Bar chart of ROW_NUMBER speedup: 5.32× at 100 window partitions, 4.86× at 1,000, 4.54× at 10,000, and 3.08× at 100,000." class="img-fluid" src="/blog/images/topk-per-partition/row-number-speedup.svg"/&gt;
+&lt;/div&gt;
+&lt;p&gt;&lt;strong&gt;Figure 1.&lt;/strong&gt; Speedup for Top-K queries …&lt;/p&gt;</summary><content type="html">&lt;!--
+{% comment %}
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements.  See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to you under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License.  You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+{% endcomment %}
+--&gt;
+
+&lt;style&gt;
+.main-content code {
+    /* Keep SQL operators like &lt;= visible as two characters when rendered. */
+    font-variant-ligatures: none;
+}
+&lt;/style&gt;
+&lt;p&gt;On a 10-million-row benchmark, DataFusion's partitioned Top-K operator found
+the top two rows per group 3.08× to 5.32× faster than the sort-based plan.
+&lt;a href="https://github.com/apache/datafusion/pull/27197"&gt;Benchmark results from PR #27197&lt;/a&gt;&lt;/p&gt;
+&lt;div class="text-center"&gt;
+&lt;img alt="Bar chart of ROW_NUMBER speedup: 5.32× at 100 window partitions, 4.86× at 1,000, 4.54× at 10,000, and 3.08× at 100,000." class="img-fluid" src="/blog/images/topk-per-partition/row-number-speedup.svg"/&gt;
+&lt;/div&gt;
+&lt;p&gt;&lt;strong&gt;Figure 1.&lt;/strong&gt; Speedup for Top-K queries using &lt;code&gt;ROW_NUMBER()&lt;/code&gt;
+as the number of window partitions grows from 100 to 100,000.
+See the &lt;a href="#performance"&gt;performance section&lt;/a&gt; for more details.&lt;/p&gt;
+&lt;p&gt;To answer a query like “find the three highest-revenue products in each category,”
+the engine must rank the rows within each category and
+return the top three rows in each category, discarding the rest. In SQL,
+this can be written using the &lt;a href="https://datafusion.apache.org/user-guide/sql/window_functions.html#row-number"&gt;&lt;code&gt;ROW_NUMBER()&lt;/code&gt; window function&lt;/a&gt; and a
+filter:&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sql"&gt;SELECT * FROM (
+  SELECT ROW_NUMBER() OVER ( -- 3. Number rows within each window partition
+     PARTITION BY category   -- 1. Form a window partition for each category
+     ORDER BY revenue DESC   -- 2. Order each window partition by revenue
+   ) AS rn, *
+  FROM sales
+) WHERE rn &amp;lt;= 3;               -- 4. Keep the top 3 rows per window partition
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;The query has four steps.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;Divide &lt;code&gt;sales&lt;/code&gt; into window partitions, one per distinct &lt;code&gt;category&lt;/code&gt; (&lt;code&gt;PARTITION BY&lt;/code&gt;).&lt;/li&gt;
+&lt;li&gt;Order the rows within each window partition by descending &lt;code&gt;revenue&lt;/code&gt; (&lt;code&gt;ORDER BY revenue DESC&lt;/code&gt;).&lt;/li&gt;
+&lt;li&gt;Add the row number (&lt;code&gt;1&lt;/code&gt;, &lt;code&gt;2&lt;/code&gt;, &lt;code&gt;3&lt;/code&gt;, &lt;code&gt;4&lt;/code&gt;, ...) as a new column (&lt;code&gt;ROW_NUMBER()&lt;/code&gt;).&lt;/li&gt;
+&lt;li&gt;Remove all rows where &lt;code&gt;rn&lt;/code&gt; is greater than &lt;code&gt;3&lt;/code&gt; (&lt;code&gt;WHERE rn &amp;lt;= 3&lt;/code&gt;).&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;For example, the table shows which rows the filter keeps for two window
+partitions, &lt;code&gt;category = 'books'&lt;/code&gt; and &lt;code&gt;category = 'magazines'&lt;/code&gt;.&lt;/p&gt;
+&lt;table class="table"&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;category&lt;/th&gt;
+&lt;th style="text-align: right;"&gt;revenue&lt;/th&gt;
+&lt;th style="text-align: right;"&gt;rn&lt;/th&gt;
+&lt;th&gt;returned?&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;books&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;300&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;1&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;✅&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;books&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;250&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;2&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;✅&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;books&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;200&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;3&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;✅&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;books&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;150&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;4&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;books&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;100&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;5&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;books&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;50&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;...&lt;/td&gt;
+&lt;td&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;books&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;20&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;10000&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;magazines&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;400&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;1&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;✅&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;magazines&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;300&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;2&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;✅&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;magazines&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;200&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;3&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;✅&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;magazines&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;100&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;4&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;magazines&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;100&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;...&lt;/td&gt;
+&lt;td&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;A key observation is that only the top &lt;code&gt;3&lt;/code&gt; rows for each window partition are
+needed. Quickly deciding which rows to
+discard, similarly to the &lt;a href="https://datafusion.apache.org/blog/2025/09/10/dynamic-filters/#background-topk-and-dynamic-filters"&gt;Top-K optimization&lt;/a&gt;, can significantly improve
+performance for such queries.&lt;/p&gt;
+&lt;h2 id="general-window-function-evaluation"&gt;General Window Function Evaluation&lt;a class="headerlink" href="#general-window-function-evaluation" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;DataFusion optimizes &lt;a href="https://datafusion.apache.org/blog/2025/04/19/user-defined-window-functions/#how-datafusion-evaluates-window-functions-quickly"&gt;sort-based window functions&lt;/a&gt;
+using techniques described in &lt;a href="https://www.vldb.org/pvldb/vol5/p1244_yucao_vldb2012.pdf#page=2"&gt;Cao et al. (VLDB 2012)&lt;/a&gt; for
+sort elimination and &lt;a href="https://www.vldb.org/pvldb/vol8/p1058-leis.pdf#page=4" title="Efficient Processing of Window Functions in Analytical SQL Queries"&gt;Leis et al. (VLDB 2015, §3.3)&lt;/a&gt;
+for inter-partition parallelism.
+The data is first repartitioned by hashing the &lt;code&gt;PARTITION BY&lt;/code&gt;
+keys, so all rows for a given window partition reach the same execution partition.&lt;sup id="fn1"&gt;&lt;a href="#footnote1"&gt;1&lt;/a&gt;&lt;/sup&gt;
+Each execution partition independently sorts its rows by the
+&lt;code&gt;PARTITION BY&lt;/code&gt; keys followed by the &lt;code&gt;ORDER BY&lt;/code&gt; keys&lt;sup id="fn2"&gt;&lt;a href="#footnote2"&gt;2&lt;/a&gt;&lt;/sup&gt;
+and then evaluates the window function within each window partition.&lt;/p&gt;
+&lt;p&gt;The plan for the query above is shown below.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-text"&gt;ProjectionExec: *
+  FilterExec: rn &amp;lt;= 3
+    BoundedWindowAggExec: ROW_NUMBER() PARTITION BY [category] ORDER BY [revenue DESC]
+      SortExec: expr=[category ASC, revenue DESC], preserve_partitioning=[true]
+        RepartitionExec: partitioning=Hash([category], 16)
+          DataSourceExec: table = sales
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;Visually:&lt;/p&gt;
+&lt;!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo --&gt;
+&lt;div class="text-center"&gt;
+&lt;img alt="Read from bottom to top. Scan sales, hash by category into 16 execution partitions, and sort each independently. Number the rows within each category, keep rows with rn &amp;lt;= 3, and project the result." class="img-fluid w-100" src="/blog/images/topk-per-partition/original-query-plan.svg"/&gt;
+&lt;/div&gt;
+&lt;p&gt;&lt;strong&gt;Figure 2.&lt;/strong&gt; The plan uses &lt;code&gt;RepartitionExec&lt;/code&gt; to hash the rows by category into
+execution partitions. These can sort their rows in parallel by
+&lt;code&gt;(category ASC, revenue DESC)&lt;/code&gt;, so the rows for each category are grouped
+together and ordered by descending revenue. &lt;a href="https://github.com/apache/datafusion/blob/56.0.0/datafusion/functions-window/src/row_number.rs#L115-L144"&gt;&lt;code&gt;ROW_NUMBER()&lt;/code&gt;&lt;/a&gt; starts at
+1 for each category, and the filter keeps its first three rows.&lt;/p&gt;
+&lt;p&gt;Many operators in this plan do work that is discarded:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;SortExec&lt;/code&gt; sorts the entire dataset by &lt;code&gt;(category ASC, revenue DESC)&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;BoundedWindowAggExec&lt;/code&gt; numbers every row, including the ones about to be
+  discarded.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;FilterExec&lt;/code&gt; evaluates &lt;code&gt;rn &amp;lt;= 3&lt;/code&gt; for all rows.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;So for example, if the input has &lt;code&gt;N&lt;/code&gt; = 10 million rows, 1,000 window partitions, and
+&lt;code&gt;K = 3&lt;/code&gt;, the plan sorts and numbers 10 million rows but keeps only 3,000.&lt;sup id="fn3"&gt;&lt;a href="#footnote3"&gt;3&lt;/a&gt;&lt;/sup&gt;&lt;/p&gt;
+&lt;p&gt;While wasteful for this example, the generic plan works for arbitrary sort based window functions and performs well as it
+1) reuses DataFusion's fast concurrent repartitioning and sorting
+2) avoids sorting entirely with pre-sorted inputs as
+   described in &lt;a href="https://datafusion.apache.org/blog/2025/03/11/ordering-analysis/"&gt;a previous post&lt;/a&gt;, and
+3) works for arbitrary sized inputs thanks to &lt;a href="https://github.com/apache/datafusion/blob/56.0.0/datafusion/physical-plan/src/sorts/sort.rs#L131-L149"&gt;external sort&lt;/a&gt;.&lt;/p&gt;
+&lt;h2 id="optimized-evaluation"&gt;Optimized Evaluation&lt;a class="headerlink" href="#optimized-evaluation" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;To speed up this type of query, DataFusion now includes a specialized operator called
+&lt;a href="https://github.com/apache/datafusion/blob/main/datafusion/physical-plan/src/sorts/partitioned_topk.rs"&gt;&lt;code&gt;PartitionedTopKExec&lt;/code&gt;&lt;/a&gt;. With the new operator, the plan becomes:&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-text"&gt;ProjectionExec: *
+  PartitionedTopKExec: fn=row_number, fetch=3, partition=[category], order=[revenue DESC], emit=[rn]
+    RepartitionExec: partitioning=Hash([category], 16)
+      DataSourceExec: table = sales
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;Again, visually:&lt;/p&gt;
+&lt;!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo --&gt;
+&lt;div class="text-center"&gt;
+&lt;img alt="New plan, read from bottom to top. Scan sales and hash repartition by category. PartitionedTopKExec keeps the three highest-revenue rows per category and emits their row numbers as rn. ProjectionExec returns the requested columns." class="img-fluid w-100" src="/blog/images/topk-per-partition/new-query-plan.svg"/&gt;
+&lt;/div&gt;
+&lt;p&gt;&lt;strong&gt;Figure 3&lt;/strong&gt;: The optimized plan first reads and repartitions the unsorted data 
+and then feeds it directly into &lt;code&gt;PartitionedTopKExec&lt;/code&gt; which internally
+keeps track of surviving rows in each window partition, 
+assigning row numbers as it generates output (&lt;a href="https://github.com/apache/datafusion/pull/26133"&gt;#26133&lt;/a&gt;).&lt;sup id="fn4"&gt;&lt;a href="#footnote4"&gt;4&lt;/a&gt;&lt;/sup&gt;&lt;/p&gt;
+&lt;p&gt;The input for our example might arrive with the 10,000 books interleaved
+with magazine sales as follows:&lt;/p&gt;
+&lt;table class="table"&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;category&lt;/th&gt;
+&lt;th style="text-align: right;"&gt;revenue&lt;/th&gt;
+&lt;th&gt;current &lt;code&gt;books&lt;/code&gt; heap&lt;/th&gt;
+&lt;th&gt;action&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;books&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;100&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;[100]&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;Keep&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;magazines&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;100&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;[100]&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;—&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;books&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;250&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;[100, 250]&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;Keep&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;magazines&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;300&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;[100, 250]&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;—&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;books&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;200&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;[100, 200, 250]&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;Keep&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;magazines&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;100&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;[100, 200, 250]&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;—&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;magazines&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;200&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;[100, 200, 250]&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;—&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;books&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;300&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;[200, 250, 300]&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;Keep &lt;code&gt;300&lt;/code&gt; and evict &lt;code&gt;100&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;magazines&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;400&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;[200, 250, 300]&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;—&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;books&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;150&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;[200, 250, 300]&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;Discard (&lt;code&gt;150&lt;/code&gt; is below &lt;code&gt;200&lt;/code&gt;)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;…&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;…&lt;/td&gt;
+&lt;td&gt;…&lt;/td&gt;
+&lt;td&gt;…&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;magazines&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;90&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;[200, 250, 300]&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;—&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;books&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;50&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;[200, 250, 300]&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;Discard (&lt;code&gt;50&lt;/code&gt; is below &lt;code&gt;200&lt;/code&gt;)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;magazines&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;&lt;code&gt;80&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;[200, 250, 300]&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;—&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;…&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;…&lt;/td&gt;
+&lt;td&gt;…&lt;/td&gt;
+&lt;td&gt;…&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;The &lt;code&gt;PartitionedTopKExec&lt;/code&gt; operator uses a heap to track the current top values
+for each window partition:&lt;/p&gt;
+&lt;!-- Image source: https://docs.google.com/presentation/d/1FpfKZx1lya1yj9JoxrEpmvjiZd_HjmRYv0G0b3VWtLo --&gt;
+&lt;div class="text-center mt-3"&gt;
+&lt;img alt="In the books heap, 300 evicts 100, 200 becomes the root, and 150 is discarded. Beside it, the magazines heap holds 200 at the root with children 300 and 400 throughout." class="img-fluid w-100" src="/blog/images/topk-per-partition/books-heap.gif"/&gt;
+&lt;/div&gt;
+&lt;p&gt;&lt;strong&gt;Figure 4&lt;/strong&gt; Keeping the &lt;code&gt;books&lt;/code&gt; heap updated as unsorted rows arrive. 
+The heap starts with the
+values &lt;code&gt;100&lt;/code&gt;, &lt;code&gt;200&lt;/code&gt;, and &lt;code&gt;250&lt;/code&gt;. When &lt;code&gt;300&lt;/code&gt; arrives, the smallest current
+value (&lt;code&gt;100&lt;/code&gt;) is evicted. When the next value (&lt;code&gt;150&lt;/code&gt;), arrives, it is discarded
+because it is smaller than the current root (&lt;code&gt;200&lt;/code&gt;). Once the input is exhausted, the
+operator emits the book revenues and &lt;code&gt;row_number&lt;/code&gt; in descending order: &lt;code&gt;300&lt;/code&gt;
+(&lt;code&gt;rn = 1&lt;/code&gt;), &lt;code&gt;250&lt;/code&gt; (&lt;code&gt;rn = 2&lt;/code&gt;), and &lt;code&gt;200&lt;/code&gt; (&lt;code&gt;rn = 3&lt;/code&gt;). Note the &lt;code&gt;magazines&lt;/code&gt; heap is
+updated in the same way.&lt;/p&gt;
+&lt;p&gt;If you appreciate more formal analysis, you will recognize this approach is
+significantly better from an algorithmic complexity perspective:&lt;sup id="fn5"&gt;&lt;a href="#footnote5"&gt;5&lt;/a&gt;&lt;/sup&gt;&lt;/p&gt;
+&lt;table class="table"&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;&lt;/th&gt;
+&lt;th&gt;Time&lt;/th&gt;
+&lt;th&gt;Memory&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;Original&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;O(N log N)&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;O(N × row_size)&lt;/code&gt;&lt;sup id="fn6"&gt;&lt;a href="#footnote6"&gt;6&lt;/a&gt;&lt;/sup&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Optimized&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;O(N log K)&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;O(K × P × row_size)&lt;/code&gt;&lt;sup id="fn7"&gt;&lt;a href="#footnote7"&gt;7&lt;/a&gt;&lt;/sup&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;h2 id="enabling-the-optimized-plan"&gt;Enabling the Optimized Plan&lt;a class="headerlink" href="#enabling-the-optimized-plan" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;This optimization is enabled by default in DataFusion 57.&lt;sup id="fn8"&gt;&lt;a href="#footnote8"&gt;8&lt;/a&gt;&lt;/sup&gt;
+You can enable it in versions 55 and 56 with the following setting:&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sql"&gt;SET datafusion.optimizer.enable_window_topn = true;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;The optimization applies when the ranking function is &lt;code&gt;ROW_NUMBER&lt;/code&gt;, &lt;code&gt;RANK&lt;/code&gt;, or
+&lt;code&gt;DENSE_RANK&lt;/code&gt;, the window has a &lt;code&gt;PARTITION BY&lt;/code&gt; clause, and the filter compares
+the rank column to an integer literal.&lt;sup id="fn9"&gt;&lt;a href="#footnote9"&gt;9&lt;/a&gt;&lt;/sup&gt;
+Other window queries continue to use the
+default sort-based plan. &lt;/p&gt;
+&lt;h2 id="performance"&gt;Performance&lt;a class="headerlink" href="#performance" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;We measured the performance improvement using DataFusion’s modified H2O window
+benchmark. Each query uses &lt;code&gt;ROW_NUMBER()&lt;/code&gt; to find the two largest &lt;code&gt;v2&lt;/code&gt; values
+per group in 10 million row Parquet input file. With the optimization enabled,
+performance is better in all cases. Note that the results for &lt;code&gt;RANK()&lt;/code&gt; and
+&lt;code&gt;DENSE_RANK()&lt;/code&gt; are similar.&lt;/p&gt;
+&lt;table class="table"&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;Query&lt;/th&gt;
+&lt;th&gt;Partition key&lt;/th&gt;
+&lt;th style="text-align: right;"&gt;Partition count&lt;/th&gt;
+&lt;th style="text-align: right;"&gt;Disabled&lt;/th&gt;
+&lt;th style="text-align: right;"&gt;Enabled&lt;/th&gt;
+&lt;th style="text-align: right;"&gt;Speedup&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;Q14&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;id3 % 100&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;100&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;190.8 ms&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;35.9 ms&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;5.32×&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Q15&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;id3 % 1000&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;1,000&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;173.6 ms&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;35.7 ms&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;4.86×&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Q16&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;id3 % 10000&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;10,000&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;149.7 ms&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;33.0 ms&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;4.54×&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Q17&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;id3 % 100000&lt;/code&gt;&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;100,000&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;151.1 ms&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;49.1 ms&lt;/td&gt;
+&lt;td style="text-align: right;"&gt;3.08×&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;&lt;strong&gt;Table 1.&lt;/strong&gt; Median runtimes for &lt;code&gt;ROW_NUMBER()&lt;/code&gt; queries over five runs on an
+M4 Max with the optimization disabled and enabled. See the &lt;a href="https://github.com/apache/datafusion/blob/4ca40d9107fa760704e7717fe0fa542bd5ed6047/benchmarks/queries/h2o/window.sql#L114-L150"&gt;benchmark SQL&lt;/a&gt;
+and &lt;a href="https://github.com/apache/datafusion/pull/27197"&gt;results from PR #27197&lt;/a&gt; for details.&lt;/p&gt;
+&lt;h2 id="acknowledgements"&gt;Acknowledgements&lt;a class="headerlink" href="#acknowledgements" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;This feature was largely implemented by &lt;a href="https://github.com/SubhamSinghal"&gt;@SubhamSinghal&lt;/a&gt; across a long series of
+PRs, with reviews from &lt;a href="https://github.com/2010YOUY01"&gt;@2010YOUY01&lt;/a&gt; and &lt;a href="https://github.com/kosiew"&gt;@kosiew&lt;/a&gt;. &lt;a href="https://github.com/jayzhan211"&gt;@jayzhan211&lt;/a&gt; drove
+the memory optimizations, and further contributions came from
+&lt;a href="https://github.com/saadtajwar"&gt;@saadtajwar&lt;/a&gt;, &lt;a href="https://github.com/stuhood"&gt;@stuhood&lt;/a&gt;, &lt;a href="https://github.com/viirya"&gt;@viirya&lt;/a&gt;, and &lt;a href="https://github.com/zhuqi-lucas"&gt;@zhuqi-lucas&lt;/a&gt;.&lt;/p&gt;
+&lt;h2 id="future-work-and-how-to-get-involved"&gt;Future Work and How to Get Involved&lt;a class="headerlink" href="#future-work-and-how-to-get-involved" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;The original feature request was filed in 2023 (&lt;a href="https://github.com/apache/datafusion/issues/6899"&gt;#6899&lt;/a&gt;), and we have collected a
+list of &lt;a href="https://github.com/apache/datafusion/issues/24060"&gt;further Top-K optimizations for window partitions&lt;/a&gt; 
+to work on.
+If you want to help, try running your queries on DataFusion 56 using
+&lt;code&gt;datafusion.optimizer.enable_window_topn = true&lt;/code&gt; and tell us how it goes. If you
+see a regression, please report it.&lt;/p&gt;
+&lt;p&gt;As always, we invite you to learn more by visiting the &lt;a href="https://datafusion.apache.org/index.html"&gt;DataFusion&lt;/a&gt; project page, and join the
+conversation on &lt;a href="https://github.com/apache/datafusion/"&gt;GitHub&lt;/a&gt; or
+&lt;a href="https://datafusion.apache.org/contributor-guide/communication.html"&gt;Slack or Discord&lt;/a&gt;.&lt;/p&gt;
+&lt;h2 id="appendix-1-generalized-parallel-window-function-evaluation"&gt;Appendix 1: Generalized Parallel Window Function Evaluation&lt;a class="headerlink" href="#appendix-1-generalized-parallel-window-function-evaluation" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;This example illustrates how DataFusion parallelizes the evaluation of arbitrary
+window functions. In this plan, &lt;code&gt;RepartitionExec&lt;/code&gt; hashes the 100 categories into 16
+execution partitions. Each execution partition sorts its own rows and evaluates
+&lt;code&gt;ROW_NUMBER()&lt;/code&gt; separately for each window partition it contains.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sql"&gt;-- Write sales.parquet with 100 categories, 10,000 rows per category.
+COPY (
+    SELECT value AS sale_id,
+           value % 100 AS category,
+           (value * 7919) % 1000003 AS revenue
+    FROM generate_series(1, 1000000)
+) TO 'sales.parquet' STORED AS PARQUET;
+
+CREATE EXTERNAL TABLE sales STORED AS PARQUET LOCATION 'sales.parquet';
+
+-- Force standard sort-based plan for window
+-- functions, not the new PartitionedTopKExec.
+SET datafusion.optimizer.enable_window_topn = false;
+
+EXPLAIN SELECT category, revenue, sale_id, rn
+FROM (
+    SELECT *, ROW_NUMBER() OVER (
+        PARTITION BY category ORDER BY revenue DESC, sale_id
+    ) AS rn
+    FROM sales
+) ranked
+WHERE rn &amp;lt;= 3;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;Read the resulting plan from bottom to top.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sql"&gt;physical_plan
+┌───────────────────────────┐
+│       ProjectionExec      │
+│    --------------------   │
+│     category: category    │
+│      revenue: revenue     │
+│                           │
+│            rn:            │
+│ row_number() PARTITION BY │
+│ [sales.category] ORDER BY │
+│     [sales.revenue DESC   │
+│     NULLS FIRST, sales    │
+│  .sale_id ASC NULLS LAST] │
+│   RANGE BETWEEN UNBOUNDED │
+│    PRECEDING AND CURRENT  │
+│             ROW           │
+│                           │
+│      sale_id: sale_id     │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         FilterExec        │
+│    --------------------   │ &amp;lt;-- Keep the top three rows in each window
+│         predicate:        │     partition.
+│ row_number() PARTITION BY │
+│ [sales.category] ORDER BY │
+│     [sales.revenue DESC   │
+│     NULLS FIRST, sales    │
+│  .sale_id ASC NULLS LAST] │
+│   RANGE BETWEEN UNBOUNDED │
+│    PRECEDING AND CURRENT  │
+│          ROW &amp;lt;= 3         │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│    BoundedWindowAggExec   │  &amp;lt;-- Number rows within each window partition.
+│    --------------------   │      Each execution partition can run
+│        mode: Sorted       │      independently.
+│                           │
+│        select_list:       │
+│ row_number() PARTITION BY │
+│ [sales.category] ORDER BY │
+│     [sales.revenue DESC   │
+│     NULLS FIRST, sales    │
+│  .sale_id ASC NULLS LAST] │
+│   RANGE BETWEEN UNBOUNDED │
+│    PRECEDING AND CURRENT  │
+│             ROW           │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│          SortExec         │   &amp;lt;--- Sort each execution partition
+│    --------------------   │        independently.
+│ category@1 ASC NULLS LAST,│
+│   revenue@2 DESC, sale_id │
+│     @0 ASC NULLS LAST     │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│      RepartitionExec      │   &amp;lt;--- Hash by category into 16 execution
+│    --------------------   │        partitions.
+│ partition_count(in-&amp;gt;out): │
+│          16 -&amp;gt; 16         │
+│                           │
+│    partitioning_scheme:   │
+│   Hash([category@1], 16)  │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│       DataSourceExec      │
+│    --------------------   │
+│         files: 16         │
+│      format: parquet      │
+└───────────────────────────┘
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h2 id="appendix-2-specialized-top-k-per-window-partition-operator"&gt;Appendix 2: Specialized Top-K per Window Partition Operator&lt;a class="headerlink" href="#appendix-2-specialized-top-k-per-window-partition-operator" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;Using the same setup as in Appendix 1, enable the optimization and rerun the
+same &lt;code&gt;EXPLAIN&lt;/code&gt; query.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sql"&gt;SET datafusion.optimizer.enable_window_topn = true;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;pre&gt;&lt;code class="language-sql"&gt;physical_plan
+┌───────────────────────────┐
+│       ProjectionExec      │
+│    --------------------   │
+│     category: category    │
+│      revenue: revenue     │
+│                           │
+│            rn:            │
+│ row_number() PARTITION BY │
+│ [sales.category] ORDER BY │
+│     [sales.revenue DESC   │
+│     NULLS FIRST, sales    │
+│  .sale_id ASC NULLS LAST] │
+│   RANGE BETWEEN UNBOUNDED │
+│    PRECEDING AND CURRENT  │
+│             ROW           │
+│                           │
+│      sale_id: sale_id     │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│    PartitionedTopKExec    │   &amp;lt;-- Keep the top K rows per window partition
+│    --------------------   │       and emit their row numbers.
+│           emit:           │
+│ [row_number() PARTITION BY│
+│   [sales.category] ORDER  │
+│   BY [sales.revenue DESC  │
+│     NULLS FIRST, sales    │
+│     .sale_id ASC NULLS    │
+│     LAST] RANGE BETWEEN   │
+│     UNBOUNDED PRECEDING   │
+│      AND CURRENT ROW]     │
+│                           │
+│          fetch: 3         │
+│       fn: row_number      │
+│                           │
+│           order:          │
+│ [revenue@2 DESC, sale_id@0│
+│       ASC NULLS LAST]     │
+│                           │
+│         partition:        │
+│        [category@1]       │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│      RepartitionExec      │   &amp;lt;--- Hash by category into 16 execution
+│    --------------------   │        partitions.
+│ partition_count(in-&amp;gt;out): │
+│          16 -&amp;gt; 16         │
+│                           │
+│    partitioning_scheme:   │
+│   Hash([category@1], 16)  │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│       DataSourceExec      │
+│    --------------------   │
+│         files: 16         │
+│      format: parquet      │
+└───────────────────────────┘
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;a id="footnote1"&gt;&lt;/a&gt;&lt;sup&gt;&lt;a href="#fn1"&gt;1&lt;/a&gt;&lt;/sup&gt; Database systems group, partition, and
+shard data for different purposes, so overlap in terminology is almost inevitable.
+In this post, we use the term &lt;strong&gt;window partition&lt;/strong&gt; to mean the set of rows with the same SQL &lt;code&gt;PARTITION BY&lt;/code&gt; values.
+In our example, all books form one window partition and all magazines form another.
+We use the term &lt;strong&gt;execution partition&lt;/strong&gt; to mean a stream of data that a DataFusion operator can
+process independently. The &lt;a href="https://datafusion.apache.org/user-guide/configs.html#:~:text=datafusion.execution.target_partitions"&gt;&lt;code&gt;target_partitions&lt;/code&gt; setting&lt;/a&gt;
+controls how many execution partitions DataFusion aims to use. For example,
+on a 16-core machine, the default target is 16 execution partitions.&lt;/p&gt;
+&lt;p&gt;&lt;a id="footnote2"&gt;&lt;/a&gt;&lt;sup&gt;&lt;a href="#fn2"&gt;2&lt;/a&gt;&lt;/sup&gt; When a query has multiple window
+functions, the &lt;a href="https://github.com/apache/datafusion/blob/56.0.0/datafusion/expr/src/logical_plan/builder.rs#L714-L743"&gt;planner&lt;/a&gt; finds the minimum number of sort operations
+required, including recognizing when one window's sort key is a prefix of another's
+to reuse the same ordering.&lt;/p&gt;
+&lt;p&gt;&lt;a id="footnote3"&gt;&lt;/a&gt;&lt;sup&gt;&lt;a href="#fn3"&gt;3&lt;/a&gt;&lt;/sup&gt; In this post, we use &lt;strong&gt;N&lt;/strong&gt;
+to mean the number of input rows, &lt;strong&gt;P&lt;/strong&gt; the number of window partitions,
+and &lt;strong&gt;K&lt;/strong&gt; the number of rows requested per window partition (3 in the example query).&lt;/p&gt;
+&lt;p&gt;&lt;a id="footnote4"&gt;&lt;/a&gt;&lt;sup&gt;&lt;a href="#fn4"&gt;4&lt;/a&gt;&lt;/sup&gt; The new operator can be used for
+&lt;code&gt;ROW_NUMBER&lt;/code&gt;, &lt;code&gt;RANK&lt;/code&gt;, and &lt;code&gt;DENSE_RANK&lt;/code&gt;, though the bookkeeping for each differs
+slightly.&lt;/p&gt;
+&lt;p&gt;&lt;a id="footnote5"&gt;&lt;/a&gt;&lt;sup&gt;&lt;a href="#fn5"&gt;5&lt;/a&gt;&lt;/sup&gt; However, as in any database system, turning a
+better algorithm into faster queries takes careful engineering.&lt;/p&gt;
+&lt;p&gt;&lt;a id="footnote6"&gt;&lt;/a&gt;&lt;sup&gt;&lt;a href="#fn6"&gt;6&lt;/a&gt;&lt;/sup&gt; An in-memory sort keeps all &lt;code&gt;N&lt;/code&gt; input rows.&lt;/p&gt;
+&lt;p&gt;&lt;a id="footnote7"&gt;&lt;/a&gt;&lt;sup&gt;&lt;a href="#fn7"&gt;7&lt;/a&gt;&lt;/sup&gt; For &lt;code&gt;ROW_NUMBER()&lt;/code&gt;, the operator retains
+up to &lt;code&gt;K&lt;/code&gt; rows for each of the &lt;code&gt;P&lt;/code&gt; window partitions.&lt;/p&gt;
+&lt;p&gt;&lt;a id="footnote8"&gt;&lt;/a&gt;&lt;sup&gt;&lt;a href="#fn8"&gt;8&lt;/a&gt;&lt;/sup&gt; In DataFusion 55 and 56, the
+optimization is off by default because it may be slower for some queries.&lt;/p&gt;
+&lt;p&gt;&lt;a id="footnote9"&gt;&lt;/a&gt;&lt;sup&gt;&lt;a href="#fn9"&gt;9&lt;/a&gt;&lt;/sup&gt; The optimizer rule in
+&lt;a href="https://github.com/apache/datafusion/blob/main/datafusion/physical-optimizer/src/window_topn.rs"&gt;&lt;code&gt;window_topn.rs&lt;/code&gt;&lt;/a&gt; defines the exact conditions for this optimization.&lt;/p&gt;</content><category term="blog"/></entry></feed>
