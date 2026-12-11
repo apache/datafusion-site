@@ -1,7 +1,7 @@
 ---
 layout: post
 title: Optimizing Top-K Per Group Queries in Apache DataFusion
-date: 2026-11-13
+date: 2026-12-11
 author: <a href="https://github.com/Inf1mum">Vadim Lazuk</a>, <a href="https://github.com/alamb">Andrew Lamb</a> (InfluxData)
 categories: [performance]
 ---
