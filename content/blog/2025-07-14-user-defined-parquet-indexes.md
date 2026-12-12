@@ -65,8 +65,8 @@ Proponents have even cited these drawbacks as justification for new file formats
 **However, Parquet is extensible with user-defined indexes**: Parquet tolerates unknown bytes within the file body and permits arbitrary key/value pairs in its footer metadata. These two features enable **embedding** user-defined indexes directly in the file—no extra files, no format forks, and no compatibility breakage. 
 
 [Scan Planning]: https://iceberg.apache.org/docs/latest/performance/#scan-planning
-[parquet_index.rs]: https://github.com/apache/datafusion/blob/main/datafusion-examples/examples/parquet_index.rs
-[advanced_parquet_index.rs]: https://github.com/apache/datafusion/blob/main/datafusion-examples/examples/advanced_parquet_index.rs
+[parquet_index.rs]: https://github.com/apache/datafusion/blob/main/datafusion-examples/examples/data_io/parquet_index.rs
+[advanced_parquet_index.rs]: https://github.com/apache/datafusion/blob/main/datafusion-examples/examples/data_io/parquet_advanced_index.rs
 
 ## Parquet File Anatomy & Standard Index Structures
 
@@ -139,7 +139,7 @@ Like standard index structures, user-defined indexes can be stored anywhere in t
 
 This section demonstrates how to embed a simple distinct value index in Parquet files and use it for file-level pruning (skipping) in DataFusion. The full example is available in the DataFusion repository at [parquet_embedded_index.rs].
 
-[parquet_embedded_index.rs]: https://github.com/apache/datafusion/blob/main/datafusion-examples/examples/parquet_embedded_index.rs
+[parquet_embedded_index.rs]: https://github.com/apache/datafusion/blob/main/datafusion-examples/examples/data_io/parquet_embedded_index.rs
 
 Note that the example requires **[arrow‑rs v55.2.0]** or later, which includes the new “buffered write” API ([apache/arrow-rs#7714]) to keep the internal byte count in sync after appending index bytes immediately after data pages.
 
@@ -547,8 +547,8 @@ Parquet-based systems can achieve significant performance improvements for almos
 We hope this post inspires you to explore custom indexes in Parquet files, rather than proposing new file formats and reimplementing existing features. The DataFusion community is excited to see how you use this feature in your projects!
 
 
-[parquet_index.rs]: https://github.com/apache/datafusion/blob/main/datafusion-examples/examples/parquet_index.rs
-[advanced_parquet_index.rs]: https://github.com/apache/datafusion/blob/main/datafusion-examples/examples/advanced_parquet_index.rs
+[parquet_index.rs]: https://github.com/apache/datafusion/blob/main/datafusion-examples/examples/data_io/parquet_index.rs
+[advanced_parquet_index.rs]: https://github.com/apache/datafusion/blob/main/datafusion-examples/examples/data_io/parquet_advanced_index.rs
 
 ## About the Authors
 
