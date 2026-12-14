@@ -1,7 +1,7 @@
 ---
 layout: post
 title: Where Apache Spark loses time, and how Apache DataFusion Comet gets it back
-date: 2026-11-22
+date: 2026-12-14
 author: Viacheslav Inozemtsev
 categories: [performance, subprojects]
 ---
