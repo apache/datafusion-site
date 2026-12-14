@@ -1,5 +1,453 @@
 <?xml version="1.0" encoding="utf-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom"><title>Apache DataFusion Blog - blog</title><link href="https://datafusion.apache.org/blog/" rel="alternate"/><link href="https://datafusion.apache.org/blog/feeds/blog.atom.xml" rel="self"/><id>https://datafusion.apache.org/blog/</id><updated>2026-12-11T00:00:00+00:00</updated><entry><title>Optimizing Top-K Per Group Queries in Apache DataFusion</title><link href="https://datafusion.apache.org/blog/2026/12/11/topk-per-partition" rel="alternate"/><published>2026-12-11T00:00:00+00:00</published><updated>2026-12-11T00:00:00+00:00</updated><author><name>&lt;a href="https://github.com/Inf1mum"&gt;Vadim Lazuk&lt;/a&gt;, &lt;a href="https://github.com/alamb"&gt;Andrew Lamb&lt;/a&gt; (InfluxData)</name></author><id>tag:datafusion.apache.org,2026-12-11:/blog/2026/12/11/topk-per-partition</id><summary type="html">&lt;!--
+<feed xmlns="http://www.w3.org/2005/Atom"><title>Apache DataFusion Blog - blog</title><link href="https://datafusion.apache.org/blog/" rel="alternate"/><link href="https://datafusion.apache.org/blog/feeds/blog.atom.xml" rel="self"/><id>https://datafusion.apache.org/blog/</id><updated>2026-12-14T00:00:00+00:00</updated><entry><title>Where Apache Spark loses time, and how Apache DataFusion Comet gets it back</title><link href="https://datafusion.apache.org/blog/2026/12/14/comet-spark-comparison" rel="alternate"/><published>2026-12-14T00:00:00+00:00</published><updated>2026-12-14T00:00:00+00:00</updated><author><name>Viacheslav Inozemtsev</name></author><id>tag:datafusion.apache.org,2026-12-14:/blog/2026/12/14/comet-spark-comparison</id><summary type="html">&lt;!--
+{% comment %}
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements.  See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to you under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License.  You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+{% endcomment %}
+--&gt;
+
+&lt;h2 id="introduction"&gt;Introduction&lt;a class="headerlink" href="#introduction" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;&lt;a href="https://datafusion.apache.org/comet/"&gt;Apache DataFusion Comet&lt;/a&gt; is an accelerator for &lt;a href="https://spark.apache.org/"&gt;Apache Spark&lt;/a&gt; that can also read and write &lt;a href="https://iceberg.apache.org/"&gt;Apache Iceberg&lt;/a&gt; tables natively. It is built on top of &lt;a href="https://datafusion.apache.org/"&gt;Apache DataFusion&lt;/a&gt;, a query engine written in Rust on &lt;a href="https://arrow.apache.org/"&gt;Apache Arrow&lt;/a&gt;. Comet plugs into Spark without changes to the jobs: it takes the physical …&lt;/p&gt;</summary><content type="html">&lt;!--
+{% comment %}
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements.  See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to you under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License.  You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+{% endcomment %}
+--&gt;
+
+&lt;h2 id="introduction"&gt;Introduction&lt;a class="headerlink" href="#introduction" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;&lt;a href="https://datafusion.apache.org/comet/"&gt;Apache DataFusion Comet&lt;/a&gt; is an accelerator for &lt;a href="https://spark.apache.org/"&gt;Apache Spark&lt;/a&gt; that can also read and write &lt;a href="https://iceberg.apache.org/"&gt;Apache Iceberg&lt;/a&gt; tables natively. It is built on top of &lt;a href="https://datafusion.apache.org/"&gt;Apache DataFusion&lt;/a&gt;, a query engine written in Rust on &lt;a href="https://arrow.apache.org/"&gt;Apache Arrow&lt;/a&gt;. Comet plugs into Spark without changes to the jobs: it takes the physical plan that Spark has built and executes the operators it supports in native code. The promise is better performance thanks to two things: Comet processes data in columnar Arrow batches instead of one row at a time, and it runs in native code inside the executor process, through JNI, but outside the JVM heap, without JVM objects and their overhead. The project's README states a speedup of about 1.8 times on TPC-DS at 1 TB, which translates into roughly 45% lower cost.&lt;/p&gt;
+&lt;p&gt;Numbers like these are useful, but they don't explain where the gain comes from. The usual answer – "Comet is columnar and native" – is true, but it explains less than it seems, because Spark's own Iceberg reader already decodes Parquet into Arrow vectors. If both engines start from columnar batches, where exactly does Spark lose time, and what does Comet do differently? I wanted to see this in detail, step by step, on a real job.&lt;/p&gt;
+&lt;p&gt;In this post, I will take one ordinary ETL job on TPC-H data – read an Iceberg table, filter it, compute a value, aggregate it, and write the result into another Iceberg table – and time it end to end, from the scan to the Iceberg commit, with plain Spark and with Spark + Comet. We will follow a few rows through every step of the job in both engines, look at the CPU profiles, and estimate how much CPU each step costs. Then we will look at the opposite case: how one unsupported expression takes most of the gain away. I will finish with a practical guide on checking and tuning Comet for your own jobs.&lt;/p&gt;
+&lt;p&gt;Everything in this post is reproducible with two commands, &lt;code&gt;docker build&lt;/code&gt; and &lt;code&gt;docker run&lt;/code&gt;, from the repository &lt;a href="https://github.com/Visorgood/spark-comet-iceberg-bench"&gt;Visorgood/spark-comet-iceberg-bench&lt;/a&gt;. All numbers come from Spark 4.1.3, Iceberg 1.11.0 and Comet 1.2.0.&lt;/p&gt;
+&lt;h2 id="key-findings"&gt;Key findings&lt;a class="headerlink" href="#key-findings" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;3.7 times faster, with a quarter of the CPU.&lt;/strong&gt; On TPC-H &lt;code&gt;lineitem&lt;/code&gt; at scale factor 100 (600 million rows, 15.1 GiB in Iceberg) and 8 cores, the job took 10.5 seconds end to end with Comet instead of 38.7, and 76 CPU-seconds instead of 295, with the same output. These Comet numbers are with Comet's native Iceberg write turned on (&lt;code&gt;spark.comet.write.iceberg.enabled=true&lt;/code&gt;), which is off by default in Comet 1.2; without it, iceberg-java writes the files, as in plain Spark. With Comet's default settings, the job was 2.4 times faster than Spark and used about 40% of its CPU.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;The gain comes from replacing per-row work with per-batch work on Arrow arrays.&lt;/strong&gt; Spark on Iceberg is columnar only at both ends and processes one row at a time in between. Its most expensive per-row work here is decimal math on &lt;code&gt;BigDecimal&lt;/code&gt; objects (about a third of its CPU, 100 seconds) and the hash maps of the two aggregates (55 seconds). Steps without decimals gain too: the filter and projection drop from 23 CPU-seconds to 0.4, the write from 33 to 10. Wide decimals make this job a favourable case for Comet; for a mix of queries, Comet's README reports 1.8 times on TPC-DS.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Comet saves little where both engines do the same work&lt;/strong&gt;, such as decompressing the source pages and compressing the shuffle blocks.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;One unsupported expression takes most of the gain away.&lt;/strong&gt; With one &lt;code&gt;assert_true&lt;/code&gt; in the &lt;code&gt;WHERE&lt;/code&gt; clause, everything after the scan ran in Spark, and the job took 34.8 seconds.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Spark's CPU metric misses most of Comet's work.&lt;/strong&gt; Comet runs the native plan of the map stage on its own threads, so Spark's executor CPU metric showed 24 CPU-seconds per iteration against the 76 that the container used. Measure CPU at the process or container level.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2 id="the-benchmark-job"&gt;The benchmark job&lt;a class="headerlink" href="#the-benchmark-job" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;For the data, I use TPC-H – a standard decision-support benchmark with a synthetic dataset of customers, orders, parts and suppliers, which can be generated at any size set by a scale factor. Its largest table is &lt;code&gt;lineitem&lt;/code&gt;, with one row per line of a customer order: the order key, the part, the quantity, the price, the discount, the ship date, and other attributes. At scale factor 100, &lt;code&gt;lineitem&lt;/code&gt; has 600 million rows.&lt;/p&gt;
+&lt;p&gt;The job computes the revenue of each order from the lines shipped since 1995 – a typical ETL step that touches every part of the engine, from the scan to the write:&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sql"&gt;INSERT INTO lake.tpch.order_revenue
+SELECT l_orderkey,
+       sum(l_extendedprice * (1 - l_discount)) AS revenue,
+       count(*)                                AS lines
+FROM   lake.tpch.lineitem
+WHERE  l_shipdate &amp;gt;= DATE '1995-01-01'
+GROUP  BY l_orderkey
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;A few details of this setup matter for the results:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Source.&lt;/strong&gt; &lt;code&gt;lineitem&lt;/code&gt; at scale factor 100 is stored in an Iceberg table with Iceberg's defaults: Parquet data files with zstd compression, 15.1 GiB in 206 files. The query needs only four of the 16 columns, and Comet's scan metrics show 3.5 GiB read from these files.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Target.&lt;/strong&gt; An unpartitioned Iceberg table with no sort order and default properties. In this case, Iceberg asks Spark for no extra shuffle or sort before the write, and the write stays eligible for Comet's native Iceberg writer.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Shape.&lt;/strong&gt; An order has about four lines, so the partial aggregate shrinks the data only about four times, and the shuffle still carries 87 million rows. A query with few groups, like TPC-H Q1, would hide the shuffle.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Types.&lt;/strong&gt; The money columns are &lt;code&gt;decimal(15,2)&lt;/code&gt;. The product &lt;code&gt;l_extendedprice * (1 - l_discount)&lt;/code&gt; is &lt;code&gt;decimal(32,4)&lt;/code&gt;, and the sum is &lt;code&gt;decimal(38,4)&lt;/code&gt;, both wider than 18 digits. As we will see later, this matters more than anything else in this job.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;INSERT INTO&lt;/code&gt; rather than &lt;code&gt;CREATE TABLE AS SELECT&lt;/code&gt;.&lt;/strong&gt; Comet's native write handles CTAS too, but Spark runs the CTAS write as a nested append that it plans separately, so the plan of the CTAS statement itself does not show the write operators. &lt;code&gt;INSERT INTO&lt;/code&gt; keeps the whole job, from the scan to the write, in one plan.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Here are the physical plans of both runs:&lt;/p&gt;
+&lt;table class="table"&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;Step&lt;/th&gt;
+&lt;th&gt;Spark&lt;/th&gt;
+&lt;th&gt;Spark + Comet&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;Scan&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;BatchScan&lt;/code&gt; (Iceberg) → &lt;code&gt;ColumnarToRow&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;CometIcebergNativeScan&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Filter and projection&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;Filter&lt;/code&gt;, &lt;code&gt;Project&lt;/code&gt; (whole-stage codegen)&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;CometFilter&lt;/code&gt;, &lt;code&gt;CometProject&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Partial aggregate&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;HashAggregate&lt;/code&gt; (partial)&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;CometHashAggregate&lt;/code&gt; (partial)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Shuffle&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;Exchange hashpartitioning(l_orderkey, 200)&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;CometExchange&lt;/code&gt; (native shuffle)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Final aggregate&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;HashAggregate&lt;/code&gt; (final)&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;CometHashAggregate&lt;/code&gt; (final)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Write&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;AppendData&lt;/code&gt;: iceberg-java writes rows&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;CometIcebergWrite&lt;/code&gt; under &lt;code&gt;IcebergCommit&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;The Comet plan requires &lt;code&gt;spark.comet.write.iceberg.enabled=true&lt;/code&gt;. The native write is off by default in Comet 1.2, and without it the plan ends with &lt;code&gt;CometColumnarToRow&lt;/code&gt; → &lt;code&gt;AppendData&lt;/code&gt;. Reading a Comet plan mostly comes down to one rule: every &lt;code&gt;Comet*&lt;/code&gt; node is accelerated, and a node without the prefix is plain Spark. The rule has two exceptions. &lt;code&gt;CometColumnarToRow&lt;/code&gt; has the prefix, but it is a conversion that marks the place where Arrow batches become rows, not accelerated work. &lt;code&gt;IcebergWrite&lt;/code&gt; and &lt;code&gt;IcebergCommit&lt;/code&gt; have no prefix, but they are Comet's own operators for its split Iceberg write: &lt;code&gt;IcebergCommit&lt;/code&gt; commits on the driver, and &lt;code&gt;IcebergWrite&lt;/code&gt; is the executor side when iceberg-java writes the files. When the write is native, the executor side is &lt;code&gt;CometIcebergWrite&lt;/code&gt;.&lt;/p&gt;
+&lt;h2 id="how-spark-executes-the-job"&gt;How Spark executes the job&lt;a class="headerlink" href="#how-spark-executes-the-job" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;Spark on Iceberg is not row-based from the disk up. Iceberg's reader decodes Parquet into Arrow vectors on the JVM, and only at the first operator does the batch become a stream of rows. From there on, filtering, decimal math, hashing, hash map updates, partitioning and serialization all run once per row, until the Iceberg writer turns the rows back into columns.&lt;/p&gt;
+&lt;figure&gt;
+&lt;a href="/blog/images/comet-spark-comparison/01-spark-plan.svg"&gt;
+&lt;img alt="Plain Spark, Iceberg to Iceberg: columnar at both ends, rows in between. From ColumnarToRow to the Iceberg writer, every highlighted step runs once per row." class="img-fluid" src="/blog/images/comet-spark-comparison/01-spark-plan.svg" width="100%"/&gt;
+&lt;/a&gt;
+&lt;figcaption&gt;&lt;b&gt;Figure 1&lt;/b&gt;: Plain Spark, Iceberg to Iceberg: columnar at both ends, rows in between. From &lt;code&gt;ColumnarToRow&lt;/code&gt; to the Iceberg writer, every highlighted step runs once per row.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;figure&gt;
+&lt;a href="/blog/images/comet-spark-comparison/02-spark-ui-spark.png"&gt;
+&lt;img alt="The Spark run in the Spark UI, SQL tab. Read the left column top to bottom, then the right one: 600 million rows go into ColumnarToRow, 342 million come out of the Filter, and 87 million go into the shuffle and into the output table." class="img-fluid" src="/blog/images/comet-spark-comparison/02-spark-ui-spark.png" width="100%"/&gt;
+&lt;/a&gt;
+&lt;figcaption&gt;&lt;b&gt;Figure 2&lt;/b&gt;: The Spark run in the Spark UI, SQL tab. Read the left column top to bottom, then the right one: 600 million rows go into &lt;code&gt;ColumnarToRow&lt;/code&gt;, 342 million come out of the &lt;code&gt;Filter&lt;/code&gt;, and 87 million go into the shuffle and into the output table.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;Let's go through the steps one by one:&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;Scan: &lt;code&gt;BatchScan&lt;/code&gt; with Iceberg's vectorized reader.&lt;/strong&gt; On the driver, iceberg-java plans the scan, i.e., decides which data files to read. On each executor, its vectorized Parquet reader decompresses and decodes the needed column chunks into Arrow vectors on the JVM, 5,000 rows per batch (&lt;code&gt;read.parquet.vectorization.batch-size&lt;/code&gt;), and hands them to Spark as a &lt;code&gt;ColumnarBatch&lt;/code&gt; of &lt;code&gt;IcebergArrowColumnVector&lt;/code&gt;s. The &lt;code&gt;WHERE&lt;/code&gt; predicate is pushed down too, but Iceberg's reader uses it only to skip data files and Parquet row groups whose statistics rule them out. In this table, ship dates are spread over every file and row group, so nothing is skipped: the reader hands Spark every row, and all 600,037,902 rows go into &lt;code&gt;ColumnarToRow&lt;/code&gt;, in 120,098 batches. The rows themselves are filtered later, by Spark's &lt;code&gt;Filter&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Filter and projection: &lt;code&gt;ColumnarToRow&lt;/code&gt; inside whole-stage codegen.&lt;/strong&gt; Spark generates one Java loop per stage. In the map stage, the loop walks the batch row by row, reads each value from its vector into a local variable, and runs &lt;code&gt;Filter&lt;/code&gt;, &lt;code&gt;Project&lt;/code&gt; and the partial aggregate in the same loop body. The filter and the projection create no row objects – this is what codegen buys – but every row still goes through the loop on its own. The filter drops the rows shipped before 1995, and 341,948,854 rows remain. For each of them, Spark's &lt;code&gt;Decimal&lt;/code&gt; subtraction and multiplication go through &lt;code&gt;java.math.BigDecimal&lt;/code&gt;, and the 32-digit result stays a &lt;code&gt;BigDecimal&lt;/code&gt;, because Spark keeps a decimal in a &lt;code&gt;long&lt;/code&gt; only up to 18 digits.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Partial aggregate.&lt;/strong&gt; For each row, Spark builds the grouping key as an &lt;code&gt;UnsafeRow&lt;/code&gt;, hashes it, probes &lt;code&gt;UnsafeFixedWidthAggregationMap&lt;/code&gt; (a &lt;code&gt;BytesToBytesMap&lt;/code&gt; in Tungsten memory pages), and updates the aggregation buffer in place. The buffer holds the sum, the &lt;code&gt;isEmpty&lt;/code&gt; flag that Spark keeps for decimal sums, and the count. The sum is &lt;code&gt;decimal(38,4)&lt;/code&gt;, too wide for an 8-byte slot, so it is stored as bytes in the variable-length part of the row and has to be decoded and encoded again on every update.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Shuffle write.&lt;/strong&gt; For each row that the partial aggregate emits, Spark computes the partition id as &lt;code&gt;Pmod(Murmur3Hash(l_orderkey), 200)&lt;/code&gt; and serializes the row with &lt;code&gt;UnsafeRowSerializer&lt;/code&gt;. With 200 partitions, at the &lt;code&gt;spark.shuffle.sort.bypassMergeThreshold&lt;/code&gt; of 200, Spark picks &lt;code&gt;BypassMergeSortShuffleWriter&lt;/code&gt;: one lz4-compressed stream per reducer, concatenated into one data file plus an index file.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Shuffle read.&lt;/strong&gt; The reduce task fetches the blocks, decompresses them, and hands out &lt;code&gt;UnsafeRow&lt;/code&gt;s that point into the buffer.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Final aggregate.&lt;/strong&gt; Once per row again: probe the map, merge the partial sums and counts.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Write: &lt;code&gt;AppendData&lt;/code&gt; with Iceberg's writer.&lt;/strong&gt; Iceberg's Spark writer is a &lt;code&gt;DataWriter&amp;lt;InternalRow&amp;gt;&lt;/code&gt;: it takes one row at a time and hands each value to a per-column value writer, which buffers it into that column's pages. The turn from rows back to columns happens inside the writer, not as a plan node, which is why the plan shows no &lt;code&gt;RowToColumnar&lt;/code&gt;. The pages are encoded and zstd-compressed, and the driver commits the written files as a new snapshot of the table.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;Now let's look at the same data as it is stored at each step. Four &lt;code&gt;lineitem&lt;/code&gt; rows go in, one of them fails the filter, and two orders come out.&lt;/p&gt;
+&lt;figure&gt;
+&lt;a href="/blog/images/comet-spark-comparison/03-spark-data-journey.svg"&gt;
+&lt;img alt="Four rows through the job without Comet. The file on each end is columnar, and so is the reader's batch; everything in the highlighted middle is processed one row at a time." class="img-fluid" src="/blog/images/comet-spark-comparison/03-spark-data-journey.svg" width="100%"/&gt;
+&lt;/a&gt;
+&lt;figcaption&gt;&lt;b&gt;Figure 3&lt;/b&gt;: Four rows through the job without Comet. The file on each end is columnar, and so is the reader's batch; everything in the highlighted middle is processed one row at a time.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;h2 id="how-comet-executes-the-job"&gt;How Comet executes the job&lt;a class="headerlink" href="#how-comet-executes-the-job" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;Comet keeps Spark's stages, tasks and shuffle files. What changes is the unit of work. From the Parquet decoder to the final aggregate, the data stays in Arrow's columnar format: in memory as Arrow batches of up to 8,192 rows (&lt;code&gt;spark.comet.batchSize&lt;/code&gt;), and in the shuffle files as compressed Arrow IPC streams. It is never converted to rows, and each operator makes one pass per column in Rust. With the native Iceberg write turned on, the data stays in Arrow all the way into the output Parquet file.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;Scan: &lt;code&gt;CometIcebergNativeScan&lt;/code&gt;.&lt;/strong&gt; On the driver, iceberg-java still plans the scan. Comet takes the planned &lt;code&gt;FileScanTask&lt;/code&gt;s and puts them into its native plan, where iceberg-rust's &lt;code&gt;ArrowReader&lt;/code&gt; decodes the Parquet column chunks into Arrow arrays in Rust. This is the integration that Matt Butrovich describes on the &lt;a href="https://iceberg.apache.org/blog/accelerating-iceberg-rust-development-with-datafusion-comet/"&gt;Apache Iceberg blog&lt;/a&gt;. Like iceberg-java's reader, it skips row groups by their statistics, but it goes one step further and filters the rows themselves while decoding. So only the 341,948,854 matching rows leave the scan, not 600 million.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Filter and projection: &lt;code&gt;CometFilter&lt;/code&gt;, &lt;code&gt;CometProject&lt;/code&gt;.&lt;/strong&gt; A predicate runs over a whole column and yields a boolean array, and a filter kernel then copies the surviving values column by column. In this job, the scan has already done this work: &lt;code&gt;CometFilter&lt;/code&gt; receives 342 million rows, keeps all of them, and takes 0.3 seconds across all tasks. The decimal math works column in, column out, on &lt;code&gt;Decimal128&lt;/code&gt; arrays – one 16-byte integer per value, with no objects.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Partial aggregate: &lt;code&gt;CometHashAggregate&lt;/code&gt;.&lt;/strong&gt; DataFusion hashes the key column of the whole batch, maps the hashes to group indices, and updates the accumulators for the whole batch at once. Comet's decimal sum accumulates into one &lt;code&gt;Decimal128&lt;/code&gt; value per group.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Shuffle write: &lt;code&gt;CometExchange&lt;/code&gt;.&lt;/strong&gt; The shuffle writer is part of the same native plan as the scan, the filter and the aggregate, so in this stage the column data never enters the JVM. The writer computes Spark-compatible Murmur3 hashes for the whole batch, takes &lt;code&gt;pmod&lt;/code&gt; to get the partition ids, and gathers each partition's rows with &lt;code&gt;interleave_record_batch&lt;/code&gt;. Each block is a self-contained Arrow IPC stream compressed with lz4 and written in Spark's data-plus-index file layout, so Spark's block manager serves it as usual.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Shuffle read.&lt;/strong&gt; Native code decompresses and decodes the IPC blocks. With &lt;code&gt;spark.comet.shuffle.directRead.enabled&lt;/code&gt; (on by default), the final aggregate reads them directly in native code.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Final aggregate: &lt;code&gt;CometHashAggregate&lt;/code&gt;.&lt;/strong&gt; Merges the partial sums and counts, batch by batch.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Write: &lt;code&gt;CometIcebergWrite&lt;/code&gt; and &lt;code&gt;IcebergCommit&lt;/code&gt;.&lt;/strong&gt; With the native write enabled, Comet splits the write into &lt;code&gt;IcebergWrite&lt;/code&gt; on the executors and &lt;code&gt;IcebergCommit&lt;/code&gt; on the driver. When the write is eligible – its input plan is fully native, and every table setting is on Comet's allowlist – the executor side becomes &lt;code&gt;CometIcebergWrite&lt;/code&gt;, and iceberg-rust writes the Parquet files straight from the Arrow batches. The commit still goes through iceberg-java. An ineligible write keeps iceberg-java's writer and reports the reason in extended &lt;code&gt;EXPLAIN&lt;/code&gt;.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;figure&gt;
+&lt;a href="/blog/images/comet-spark-comparison/04-comet-plan.svg"&gt;
+&lt;img alt="Spark + Comet: the same stages and the same shuffle files as in Figure 1, with the data in Arrow format from the source file to the target file. With the native Iceberg write turned on, no step runs once per row." class="img-fluid" src="/blog/images/comet-spark-comparison/04-comet-plan.svg" width="100%"/&gt;
+&lt;/a&gt;
+&lt;figcaption&gt;&lt;b&gt;Figure 4&lt;/b&gt;: Spark + Comet: the same stages and the same shuffle files as in Figure 1, with the data in Arrow format from the source file to the target file. With the native Iceberg write turned on, no step runs once per row.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;figure&gt;
+&lt;a href="/blog/images/comet-spark-comparison/05-spark-ui-comet.png"&gt;
+&lt;img alt="The Comet run in the Spark UI, SQL tab: the scan already returns only the 342 million matching rows, and every node down to the write is a Comet node with its native metrics." class="img-fluid" src="/blog/images/comet-spark-comparison/05-spark-ui-comet.png" width="100%"/&gt;
+&lt;/a&gt;
+&lt;figcaption&gt;&lt;b&gt;Figure 5&lt;/b&gt;: The Comet run in the Spark UI, SQL tab: the scan already returns only the 342 million matching rows, and every node down to the write is a Comet node with its native metrics.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;Here are the same four rows, step by step:&lt;/p&gt;
+&lt;figure&gt;
+&lt;a href="/blog/images/comet-spark-comparison/06-comet-data-journey.svg"&gt;
+&lt;img alt="The same four rows with Comet: the same values at every step as in Figure 3, but every middle panel holds arrays instead of rows, including the aggregation state and the shuffle blocks." class="img-fluid" src="/blog/images/comet-spark-comparison/06-comet-data-journey.svg" width="100%"/&gt;
+&lt;/a&gt;
+&lt;figcaption&gt;&lt;b&gt;Figure 6&lt;/b&gt;: The same four rows with Comet: the same values at every step as in Figure 3, but every middle panel holds arrays instead of rows, including the aggregation state and the shuffle blocks.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;When batches do cross between the JVM and Rust, they go through the Arrow C Data and C Stream interfaces. From the JVM to Rust, Comet imports the buffers without a copy, and ownership moves by reference count. From Rust to the JVM, the batch is exported into structures that the JVM has allocated. In this job, that happens only on the reduce side, between the final aggregate and the native writer. Either way, the cost of crossing is paid once per batch, not once per row.&lt;/p&gt;
+&lt;h2 id="where-the-time-goes"&gt;Where the time goes&lt;a class="headerlink" href="#where-the-time-goes" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;Here are the totals for the whole job, as medians of five iterations, with the fastest and the slowest iteration in brackets:&lt;/p&gt;
+&lt;table class="table"&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;Run&lt;/th&gt;
+&lt;th&gt;Wall time&lt;/th&gt;
+&lt;th&gt;CPU time&lt;/th&gt;
+&lt;th&gt;Task time in GC&lt;/th&gt;
+&lt;th&gt;Shuffle written&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;Spark&lt;/td&gt;
+&lt;td&gt;38.7 s (35.4-39.0)&lt;/td&gt;
+&lt;td&gt;295 s&lt;/td&gt;
+&lt;td&gt;7.9 s&lt;/td&gt;
+&lt;td&gt;1,698 MiB&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Spark + Comet&lt;/td&gt;
+&lt;td&gt;10.5 s (9.2-11.4)&lt;/td&gt;
+&lt;td&gt;76 s&lt;/td&gt;
+&lt;td&gt;0.3 s&lt;/td&gt;
+&lt;td&gt;1,197 MiB&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;The GC column is Spark's &lt;code&gt;jvmGCTime&lt;/code&gt; summed over tasks: the time that tasks were stopped for garbage collection, not the CPU time of the collector.&lt;/p&gt;
+&lt;p&gt;With Comet, the job ran 3.7 times faster and used about a quarter of the CPU; even its slowest iteration beat Spark's fastest by 3.1 times. Both engines kept most of the 8 cores busy (7.6 and 7.2 cores on average), so the gain comes from removing CPU work, not from removing waiting.&lt;/p&gt;
+&lt;p&gt;One warning if you measure this yourself: Spark's own executor CPU metric counts only task threads. Comet runs a native plan with no JVM input on its own threads while the Spark task waits, so Spark's metric shows Comet using far less CPU than it does: 24 CPU-seconds per iteration, against the 76 that the container used. For plain Spark, the two numbers are close: 277 and 295. The CPU times above come from the container's own counter, which also covers the driver.&lt;/p&gt;
+&lt;p&gt;To find out which steps the CPU time goes to, I ran the job once more under async-profiler – a sampling profiler for the JVM that also sees native code – and built a CPU flame graph of the executor for each engine. In a flame graph, each box is a function sitting on the function that called it, and its width is proportional to the number of samples in which it was on the stack; the order from left to right means nothing. Brendan Gregg's &lt;a href="https://www.brendangregg.com/flamegraphs.html"&gt;introduction to flame graphs&lt;/a&gt; explains more. The labels under each graph mark the regions described below, and a click on a graph opens it in full size.&lt;/p&gt;
+&lt;figure&gt;
+&lt;a href="/blog/images/comet-spark-comparison/07-flamegraph-spark.png"&gt;
+&lt;img alt="CPU flame graph of Spark's executor: the map stage on the right, the reduce stage and the Iceberg writer on the left, JVM service threads at the far left." class="img-fluid" src="/blog/images/comet-spark-comparison/07-flamegraph-spark.png" width="100%"/&gt;
+&lt;/a&gt;
+&lt;figcaption&gt;&lt;b&gt;Figure 7&lt;/b&gt;: CPU flame graph of Spark's executor: the map stage on the right, the reduce stage and the Iceberg writer on the left, JVM service threads at the far left.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;In Spark's flame graph (Figure 7), almost everything grows out of &lt;code&gt;java/lang/Thread.run&lt;/code&gt;, i.e., the executor's task threads. Above &lt;code&gt;Executor$TaskRunner.run&lt;/code&gt;, the graph splits into two towers, one per stage:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;The wide tower on the right, about 63% of the samples, is the map stage: &lt;code&gt;ShuffleMapTask&lt;/code&gt; → &lt;code&gt;BypassMergeSortShuffleWriter.write&lt;/code&gt; → the generated class &lt;code&gt;GeneratedIteratorForCodegenStage1&lt;/code&gt;. About three quarters of the stage runs inside one generated method, &lt;code&gt;hashAgg_doAggregateWithKeys&lt;/code&gt; – this is whole-stage codegen fusing the scan loop, the filter, the projection and the partial aggregate into one loop. On top of it sit the decimal frames (Spark's &lt;code&gt;Decimal&lt;/code&gt;, Java's &lt;code&gt;BigDecimal&lt;/code&gt; and &lt;code&gt;BigInteger&lt;/code&gt;, &lt;code&gt;UnsafeRow.getDecimal&lt;/code&gt;), the hash map (&lt;code&gt;BytesToBytesMap&lt;/code&gt;, whose &lt;code&gt;safeLookup&lt;/code&gt; has more samples of its own than any other function in the graph), and Iceberg's vectorized reader with zstd decompression.&lt;/li&gt;
+&lt;li&gt;The tower on the left, about 31%, is the reduce stage: &lt;code&gt;ResultTask&lt;/code&gt; → &lt;code&gt;WritingSparkTask&lt;/code&gt;, with the shuffle read, the final aggregate – again with decimal and hash map frames on top – and Iceberg's Parquet writer with zstd compression.&lt;/li&gt;
+&lt;li&gt;The thin towers at the far left, about 5%, are JVM threads that don't run tasks: the JIT compiler and the garbage collector.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;If we convert each step's share of the samples into CPU-seconds, using the measured CPU time, the biggest cost in Spark is decimal math: about a third of the CPU, or 100 seconds, of which 79 are in the map stage and 21 in the final aggregate. This includes the subtraction and multiplication, the precision checks, and moving the &lt;code&gt;decimal(38,4)&lt;/code&gt; sum in and out of the aggregation buffer as bytes (&lt;code&gt;UnsafeRow.getDecimal&lt;/code&gt; and &lt;code&gt;setDecimal&lt;/code&gt;). Tasks spent only 7.9 seconds stopped for garbage collection; the cost is in computing with objects. The hash maps of the two aggregates take another 55 seconds: 35 in the partial aggregate (building the key, hashing it, probing the map and updating the buffer) and 20 in the final one. The remaining 8 seconds of the final aggregate go to its per-row loop and to building the output rows. The table below has every step.&lt;/p&gt;
+&lt;figure&gt;
+&lt;a href="/blog/images/comet-spark-comparison/08-flamegraph-comet.png"&gt;
+&lt;img alt="CPU flame graph of Comet's executor: native threads running the map stage on the left, the JIT compiler and unattributed zstd decompression in the middle, JVM task threads running the reduce stage on the right." class="img-fluid" src="/blog/images/comet-spark-comparison/08-flamegraph-comet.png" width="100%"/&gt;
+&lt;/a&gt;
+&lt;figcaption&gt;&lt;b&gt;Figure 8&lt;/b&gt;: CPU flame graph of Comet's executor: native threads running the map stage on the left, the JIT compiler and unattributed zstd decompression in the middle, JVM task threads running the reduce stage on the right.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;Comet's flame graph (Figure 8) looks very different, because most of the work no longer runs on Spark's task threads:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;The left part, about 47% of the samples, comes from native threads that Comet runs in a Tokio thread pool inside the executor. They execute the whole map stage as one native plan (&lt;code&gt;BatchProducer&lt;/code&gt;): iceberg-rust's Parquet reader (about 11%, plus 4% in &lt;code&gt;pread&lt;/code&gt; reading the files), DataFusion's hash aggregate, and Comet's shuffle writer, which partitions the batches and compresses them with lz4 (about 14%).&lt;/li&gt;
+&lt;li&gt;The middle part is the JIT compiler (8%) and zstd decompression of the source files (about 11%), which the profiler couldn't attach to a stack.&lt;/li&gt;
+&lt;li&gt;The right part, about 33%, is the JVM task threads. In the reduce stage, &lt;code&gt;ResultTask&lt;/code&gt; runs two native plans through &lt;code&gt;Native.executePlan&lt;/code&gt;: one reads the shuffle and runs the final aggregate, the other runs iceberg-rust's Parquet writer, which receives the aggregate's batches through the Arrow C Stream interface.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The function with the most samples of its own in Comet's graph is DataFusion's hash table for the grouping key (&lt;code&gt;GroupValuesPrimitive&amp;lt;Int64Type&amp;gt;&lt;/code&gt;, 13% of the samples). Decimal math, which took about a third of Spark's samples (100 seconds across both stages), takes about 9% here (7 seconds across both stages), and the filter almost nothing. What is left is mostly the work that any engine has to do for this query: decompress the source pages, look up the order keys in a hash table, and compress the shuffle blocks and the output files.&lt;/p&gt;
+&lt;p&gt;Now we can put both engines side by side, with the unit of work at each step and its cost in CPU-seconds per iteration. The decimal math of the map stage has its own row; in the reduce stage, it is part of the final aggregate:&lt;/p&gt;
+&lt;table class="table"&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;Step&lt;/th&gt;
+&lt;th&gt;Spark: unit of work&lt;/th&gt;
+&lt;th&gt;Comet: unit of work&lt;/th&gt;
+&lt;th&gt;CPU s, Spark → Comet&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;Scan&lt;/td&gt;
+&lt;td&gt;iceberg-java decodes into Arrow vectors on the JVM, 5,000 rows&lt;/td&gt;
+&lt;td&gt;iceberg-rust decodes into Arrow arrays, up to 8,192 rows, filtering as it goes&lt;/td&gt;
+&lt;td&gt;28 → 20&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Filter and projection&lt;/td&gt;
+&lt;td&gt;one row per loop iteration (codegen)&lt;/td&gt;
+&lt;td&gt;one kernel call per column&lt;/td&gt;
+&lt;td&gt;23 → 0.4&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Decimal math, map stage&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;BigDecimal&lt;/code&gt; objects per row; the &lt;code&gt;decimal(38,4)&lt;/code&gt; sum moved in and out of the row buffer as bytes&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;Decimal128&lt;/code&gt; arrays, 16-byte integers&lt;/td&gt;
+&lt;td&gt;79 → 5&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Partial aggregate (hash map)&lt;/td&gt;
+&lt;td&gt;per row: &lt;code&gt;UnsafeRow&lt;/code&gt; key, hash, probe, update&lt;/td&gt;
+&lt;td&gt;per batch: hash column, group ids, update accumulators&lt;/td&gt;
+&lt;td&gt;35 → 8&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Shuffle write&lt;/td&gt;
+&lt;td&gt;per row: &lt;code&gt;Pmod(Murmur3Hash)&lt;/code&gt;, &lt;code&gt;UnsafeRow&lt;/code&gt; bytes, lz4 stream&lt;/td&gt;
+&lt;td&gt;per batch: Murmur3 + pmod, Arrow IPC block, lz4&lt;/td&gt;
+&lt;td&gt;17 → 10&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Shuffle read&lt;/td&gt;
+&lt;td&gt;rows from the decompressed stream&lt;/td&gt;
+&lt;td&gt;IPC decode in Rust&lt;/td&gt;
+&lt;td&gt;11 → 4&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Final aggregate (hash map and decimal math)&lt;/td&gt;
+&lt;td&gt;per row: probe, merge, decimal sums&lt;/td&gt;
+&lt;td&gt;per batch, in Rust&lt;/td&gt;
+&lt;td&gt;49 → 9&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Write&lt;/td&gt;
+&lt;td&gt;iceberg-java turns rows back into column pages&lt;/td&gt;
+&lt;td&gt;iceberg-rust writes the Arrow batches&lt;/td&gt;
+&lt;td&gt;33 → 10&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;JIT, GC, other&lt;/td&gt;
+&lt;td&gt;&lt;/td&gt;
+&lt;td&gt;&lt;/td&gt;
+&lt;td&gt;20 → 10&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;strong&gt;Total&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;&lt;/td&gt;
+&lt;td&gt;&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;295 → 76&lt;/strong&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;Comet saves the most where Spark works row by row on decimals and hash maps, and the least where both engines do much the same work: in the scan, which decompresses the same zstd pages either way, and in the shuffle write, where both engines hash every key and lz4-compress every block.&lt;/p&gt;
+&lt;p&gt;This likely explains why the speedup here is about twice as large as the 1.8 times that Comet's README reports for TPC-DS at 1 TB against Spark 4.2. TPC-DS is a mix of 99 queries of different shapes, while this job spends most of Spark's CPU time on exactly the two things where Comet gains the most – wide decimals and hash aggregation – and it reads local files, so I/O takes little of the time. TPC-DS also only reads, while this job writes too: the write is about 11% of Spark's CPU here, and the Comet run uses the native writer. For Iceberg, a closer published reference is the AWS Data on EKS result cited on the &lt;a href="https://iceberg.apache.org/blog/accelerating-iceberg-rust-development-with-datafusion-comet/"&gt;Apache Iceberg blog&lt;/a&gt;: TPC-DS at 3 TB on Iceberg tables, 2,803.80 seconds with Comet against 4,665.47 seconds without it, or about 1.66 times.&lt;/p&gt;
+&lt;p&gt;The Spark UI adds one more detail. AQE coalesces the 200 shuffle partitions by size, so Comet's smaller shuffle ended in 20 reduce tasks and 20 output files, and Spark's in 29. The output was about 577 MiB either way.&lt;/p&gt;
+&lt;h2 id="where-the-speedup-disappears"&gt;Where the speedup disappears&lt;a class="headerlink" href="#where-the-speedup-disappears" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;Comet's gain lives inside the native part of the plan, and one unsupported expression can end that part for the rest of its stage. Within a stage, Comet runs an operator natively only when its input is already native, and by default it turns rows back into Arrow only right above a scan. So everything in the stage above the first operator that Comet cannot run stays in Spark. A shuffle can start a native part again: with Comet's shuffle enabled, as it is by default, its JVM columnar shuffle (&lt;code&gt;CometColumnarExchange&lt;/code&gt;) takes rows from any Spark operator and writes Arrow, so the next stage can run natively. In this job, the stage after the shuffle stays in Spark too, for a reason that we will see below.&lt;/p&gt;
+&lt;p&gt;To show this, I added an artificial but harmless condition to the &lt;code&gt;WHERE&lt;/code&gt; clause: a data check with &lt;code&gt;assert_true&lt;/code&gt;, a built-in Spark function that Comet 1.2 does not run natively.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sql"&gt;WHERE  l_shipdate &amp;gt;= DATE '1995-01-01'
+  AND  assert_true(l_discount BETWEEN 0.00 AND 0.10) IS NULL
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;code&gt;assert_true&lt;/code&gt; returns &lt;code&gt;NULL&lt;/code&gt; when the condition holds and fails the query otherwise, so &lt;code&gt;IS NULL&lt;/code&gt; keeps every row. It is not something you would write in a filter every day, but it does not change the result and costs almost nothing by itself, so the difference between the runs shows only the effect of the fallback. In real jobs, a common trigger of the same kind is a Python UDF (see the next section).&lt;/p&gt;
+&lt;p&gt;Spark rewrites &lt;code&gt;assert_true&lt;/code&gt; into an &lt;code&gt;If&lt;/code&gt; with &lt;code&gt;RaiseError&lt;/code&gt;, which Comet 1.2 does not run natively. Comet converts a &lt;code&gt;Filter&lt;/code&gt; only if its whole condition converts, so the &lt;code&gt;Filter&lt;/code&gt; stays in Spark. The operators above it stay in Spark too, each for its own reason:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;Project&lt;/code&gt; and the partial &lt;code&gt;HashAggregate&lt;/code&gt; stay in Spark because their input is not native.&lt;/li&gt;
+&lt;li&gt;The final aggregate stays in Spark because of its aggregation buffer. Comet does not run a final aggregate on top of Spark's partial one if it contains a decimal &lt;code&gt;sum&lt;/code&gt;, because overflow detection does not survive such a split, or a &lt;code&gt;count&lt;/code&gt;, which Comet excludes on purpose because this combination broke some of Spark's plan rewrites.&lt;/li&gt;
+&lt;li&gt;Only then does Comet decide on the shuffle. It could use its JVM columnar shuffle here, but it reverts that shuffle to Spark's when both of its neighbours are Spark aggregates, to avoid two pointless conversions (&lt;code&gt;spark.comet.shuffle.revertRedundantColumnar.enabled&lt;/code&gt;, on by default).&lt;/li&gt;
+&lt;li&gt;The Iceberg write falls back to iceberg-java, because the native write needs native input.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The run sets &lt;code&gt;spark.comet.explain.fallback.enabled=true&lt;/code&gt;, so the driver log names the reason for the final aggregate:&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-text"&gt;Comet aggregate that merges intermediate buffers requires a Comet child aggregate when the intermediate buffer formats are incompatible with Spark. Incompatible aggregate function(s): count, sum
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;Comet does have a conversion from rows to Arrow, &lt;code&gt;CometSparkRowToColumnar&lt;/code&gt;, but by default in 1.2 it applies only above leaf operators such as scans, not after a Spark operator in the middle of a stage. Two settings, both off by default, place it elsewhere: &lt;code&gt;spark.comet.convert.shuffleInput.enabled&lt;/code&gt; under a native shuffle, and &lt;code&gt;spark.comet.convert.typedDataset.enabled&lt;/code&gt; above a typed Dataset operation.&lt;/p&gt;
+&lt;figure&gt;
+&lt;a href="/blog/images/comet-spark-comparison/09-fallback-plan.svg"&gt;
+&lt;img alt="The plan of the run with the guard: only the scan stays in Comet, and the rest of the job runs in Spark. The dashed boxes show what the Comet run kept native." class="img-fluid" src="/blog/images/comet-spark-comparison/09-fallback-plan.svg" width="100%"/&gt;
+&lt;/a&gt;
+&lt;figcaption&gt;&lt;b&gt;Figure 9&lt;/b&gt;: The plan of the run with the guard: only the scan stays in Comet, and the rest of the job runs in Spark. The dashed boxes show what the Comet run kept native.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;figure&gt;
+&lt;a href="/blog/images/comet-spark-comparison/10-spark-ui-comet-fallback.png"&gt;
+&lt;img alt="The run with the guard in the Spark UI, SQL tab: CometColumnarToRow right after the native scan, then the same two codegen stages and Spark's Exchange as in the plain Spark run, and IcebergWrite, where iceberg-java writes the files." class="img-fluid" src="/blog/images/comet-spark-comparison/10-spark-ui-comet-fallback.png" width="100%"/&gt;
+&lt;/a&gt;
+&lt;figcaption&gt;&lt;b&gt;Figure 10&lt;/b&gt;: The run with the guard in the Spark UI, SQL tab: &lt;code&gt;CometColumnarToRow&lt;/code&gt; right after the native scan, then the same two codegen stages and Spark's &lt;code&gt;Exchange&lt;/code&gt; as in the plain Spark run, and &lt;code&gt;IcebergWrite&lt;/code&gt;, where iceberg-java writes the files.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;The result is 34.8 seconds and 268 CPU-seconds, compared to 10.5 seconds with Comet and 38.7 seconds without it. What is left of Comet is its scan. It still decodes in Rust and drops the rows shipped before 1995 itself, so Spark converts and processes 342 million rows instead of the 600 million its own reader hands over. This is part of why this run still takes 10% less time than plain Spark. But of the 28 seconds that Comet saved per iteration, only 4 remain.&lt;/p&gt;
+&lt;p&gt;That was one way out of the native path. Here are the others I know of:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;The sink.&lt;/strong&gt; With Comet's defaults, when the input of an Iceberg write runs in Comet, the plan ends with &lt;code&gt;CometColumnarToRow&lt;/code&gt;, because Spark's &lt;code&gt;AppendData&lt;/code&gt; and iceberg-java's writer take rows. The native Iceberg write removes that conversion, but only for eligible writes, as described above; most non-default &lt;code&gt;write.parquet.*&lt;/code&gt; settings are not on Comet's allowlist.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;The shuffle.&lt;/strong&gt; A plain &lt;code&gt;Exchange&lt;/code&gt; between two Comet stages means rows on both sides of it. Comet's docs name string keys with a non-default collation as one cause.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Wide or nested schemas.&lt;/strong&gt; Where a conversion does happen, its cost grows with the number of columns and nested fields. Comet's own microbenchmark puts the default conversion at 9.4 ns per row for a &lt;code&gt;long, int, double, string&lt;/code&gt; schema at 8,192 rows per batch, and decimal-heavy schemas allocate an object per value.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;The safety valve.&lt;/strong&gt; &lt;code&gt;spark.comet.exec.transitionRevert.enabled&lt;/code&gt; (off by default) reverts a whole stage to Spark when it would need more columnar-to-row conversions than &lt;code&gt;spark.comet.exec.transitionRevert.maxTransitions&lt;/code&gt; (2 by default).&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;So the most useful thing to look for in a Comet plan is the place where the native part ends: everything above it in the stage runs in Spark, and so may the stages after it.&lt;/p&gt;
+&lt;h2 id="does-the-api-matter"&gt;Does the API matter?&lt;a class="headerlink" href="#does-the-api-matter" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;For this query, it doesn't. Spark SQL, the DataFrame API in Python, Scala or Java, and Spark Connect all build the same logical plan, so Catalyst and Comet see the same thing, and the executors run the same JVM and native code. Python runs only on the driver and sends the plan over Py4J or Spark Connect. The repository checks this for SQL and the classic DataFrame API: it builds the &lt;code&gt;SELECT&lt;/code&gt; part of the query with &lt;code&gt;spark.sql()&lt;/code&gt; and with DataFrame calls in PySpark, without Spark Connect, and compares the physical plans, which are identical.&lt;/p&gt;
+&lt;p&gt;The API starts to matter only when your own code has to run on the data. As of Comet 1.2:&lt;/p&gt;
+&lt;table class="table"&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;What you write&lt;/th&gt;
+&lt;th&gt;Plan node&lt;/th&gt;
+&lt;th&gt;What Comet does&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;Scala or Java scalar UDF&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;ScalaUDF&lt;/code&gt; expression&lt;/td&gt;
+&lt;td&gt;&lt;a href="https://datafusion.apache.org/comet/user-guide/1.2/scala_java_udfs.html"&gt;runs inside the Comet pipeline&lt;/a&gt; (since 0.17.0)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Typed Dataset ops in Scala or Java: &lt;code&gt;map&lt;/code&gt;, &lt;code&gt;mapPartitions&lt;/code&gt;, &lt;code&gt;groupByKey&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;DeserializeToObject&lt;/code&gt;, &lt;code&gt;MapElements&lt;/code&gt;, &lt;code&gt;MapPartitions&lt;/code&gt;, …&lt;/td&gt;
+&lt;td&gt;&lt;a href="https://datafusion.apache.org/comet/user-guide/1.2/operators.html"&gt;falls back&lt;/a&gt;; not on Comet's roadmap, because they run JVM functions on JVM objects&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Pickled Python &lt;code&gt;@udf&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;BatchEvalPython&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;a href="https://datafusion.apache.org/comet/user-guide/1.2/operators.html"&gt;falls back&lt;/a&gt;; not planned&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Scalar &lt;code&gt;@pandas_udf&lt;/code&gt;, &lt;code&gt;applyInPandas&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;ArrowEvalPython&lt;/code&gt;, &lt;code&gt;FlatMapGroupsInPandas&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;a href="https://datafusion.apache.org/comet/user-guide/1.2/pyarrow-udfs.html"&gt;falls back&lt;/a&gt; today&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;@arrow_udf&lt;/code&gt; (Spark 4.1+)&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;ArrowEvalPython&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;a href="https://datafusion.apache.org/comet/user-guide/1.2/pyarrow-udfs.html"&gt;experimental native path&lt;/a&gt;; needs a special build and &lt;code&gt;spark.comet.exec.nativeArrowPythonUDF.enabled&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;mapInArrow&lt;/code&gt;, &lt;code&gt;mapInPandas&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;MapInArrow&lt;/code&gt;, &lt;code&gt;MapInPandas&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;a href="https://datafusion.apache.org/comet/user-guide/1.2/pyarrow-udfs.html"&gt;experimental&lt;/a&gt;, off by default (&lt;code&gt;spark.comet.exec.pyarrowUDF.enabled&lt;/code&gt;)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;df.rdd&lt;/code&gt; and the RDD API&lt;/td&gt;
+&lt;td&gt;none: the job leaves Catalyst&lt;/td&gt;
+&lt;td&gt;nothing to accelerate&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;The practical rule is to write the logic as SQL or DataFrame expressions with built-in functions and to keep UDFs out of the hot path. As the previous section showed, a fallback in the middle of the job can cost you everything after it.&lt;/p&gt;
+&lt;h2 id="practical-guide"&gt;Practical guide&lt;a class="headerlink" href="#practical-guide" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;A few minutes with the plan tell you whether Comet can help a job before you benchmark anything, and a handful of settings decide how much it helps. The settings below are as of Comet 1.2; the 1.2 user guide describes them in &lt;a href="https://datafusion.apache.org/comet/user-guide/1.2/understanding-comet-plans.html"&gt;Understanding Comet Plans&lt;/a&gt;, &lt;a href="https://datafusion.apache.org/comet/user-guide/1.2/configs.html"&gt;Configuration Settings&lt;/a&gt; and &lt;a href="https://datafusion.apache.org/comet/user-guide/1.2/tuning.html"&gt;Tuning&lt;/a&gt;.&lt;/p&gt;
+&lt;h3 id="check"&gt;Check&lt;a class="headerlink" href="#check" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h3&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;Prerequisites.&lt;/strong&gt; &lt;code&gt;spark.plugins=org.apache.spark.CometPlugin&lt;/code&gt;; off-heap memory enabled and sized (&lt;code&gt;spark.memory.offHeap.enabled&lt;/code&gt;, &lt;code&gt;spark.memory.offHeap.size&lt;/code&gt;); for Comet's shuffle, &lt;code&gt;spark.shuffle.manager=org.apache.spark.sql.comet.execution.shuffle.CometShuffleManager&lt;/code&gt;, set before the Spark context starts.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Read the plan&lt;/strong&gt; with &lt;code&gt;df.explain("formatted")&lt;/code&gt; or in the SQL tab after the run:&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;Comet*&lt;/code&gt; nodes are accelerated; nodes without the prefix are plain Spark. The exceptions are &lt;code&gt;CometColumnarToRow&lt;/code&gt;, which is a conversion, and &lt;code&gt;IcebergWrite&lt;/code&gt; and &lt;code&gt;IcebergCommit&lt;/code&gt;, which are Comet's operators for the split Iceberg write.&lt;/li&gt;
+&lt;li&gt;Find where the native part ends. A Spark operator in the middle of a stage gets a &lt;code&gt;CometColumnarToRow&lt;/code&gt; below it and no conversion back, so everything above it in the stage stays in Spark.&lt;/li&gt;
+&lt;li&gt;Check the exchange type: &lt;code&gt;CometExchange&lt;/code&gt; (native shuffle), &lt;code&gt;CometColumnarExchange&lt;/code&gt; (JVM columnar shuffle) or a plain &lt;code&gt;Exchange&lt;/code&gt; (Spark's shuffle).&lt;/li&gt;
+&lt;li&gt;Check the write: &lt;code&gt;CometIcebergWrite&lt;/code&gt; under &lt;code&gt;IcebergCommit&lt;/code&gt; is native; &lt;code&gt;IcebergWrite&lt;/code&gt; or &lt;code&gt;AppendData&lt;/code&gt; means that iceberg-java writes the files.&lt;/li&gt;
+&lt;li&gt;Under AQE, an &lt;code&gt;EXPLAIN&lt;/code&gt; before the run shows the initial plan without transitions; the final plan is in the SQL tab after the run.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Ask why something fell back.&lt;/strong&gt; &lt;code&gt;spark.comet.explain.fallback.enabled=true&lt;/code&gt; logs the reasons on the driver. On Spark 4.0+, the SQL UI can also show the plan annotated with the reasons, but only after you add &lt;code&gt;spark.sql.extendedExplainProviders=org.apache.comet.ExtendedExplainInfo&lt;/code&gt;, which Comet does not set itself. Ineligible Iceberg writes report their reason there too.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Preview without risk.&lt;/strong&gt; &lt;code&gt;spark.comet.explain.planOnly.enabled=true&lt;/code&gt; logs the plan Comet would run and its coverage, while Spark runs the original plan. The coverage can be optimistic, and Comet declines its split Iceberg write in this mode, so the write is reported as Spark.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Look inside the native part.&lt;/strong&gt; &lt;code&gt;spark.comet.explain.native.enabled=true&lt;/code&gt; writes the DataFusion plan with its metrics to the executor logs.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Measure CPU outside Spark.&lt;/strong&gt; The Executors tab and the task metrics miss Comet's native threads, so compare CPU at the process or container level.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;h3 id="tune"&gt;Tune&lt;a class="headerlink" href="#tune" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Memory.&lt;/strong&gt; Comet's operators allocate on the Rust heap but charge their reservations to &lt;code&gt;spark.memory.offHeap.size&lt;/code&gt;, so give that pool a real budget. Native memory that no pool tracks (decompression buffers, Parquet reader structures, allocator overhead) must fit into &lt;code&gt;spark.executor.memoryOverhead&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Shuffle.&lt;/strong&gt; Leave &lt;code&gt;spark.comet.shuffle.mode&lt;/code&gt; on &lt;code&gt;auto&lt;/code&gt; and check which exchange you got. A plain &lt;code&gt;Exchange&lt;/code&gt; between Comet stages is the first thing to chase.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Iceberg reads.&lt;/strong&gt; &lt;code&gt;spark.comet.scan.icebergNative.dataFileConcurrencyLimit&lt;/code&gt; (2 by default) sets how many files a task reads at once; a value between 2 and 8 helps with many small files or with S3, at the cost of memory. Above 1, rows come back in no fixed order.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Iceberg writes.&lt;/strong&gt; Try &lt;code&gt;spark.comet.write.iceberg.enabled=true&lt;/code&gt; after validating it on your own tables, and then check in the plan that the write is native. Writes fed by local data (&lt;code&gt;INSERT ... VALUES&lt;/code&gt;) also need &lt;code&gt;spark.comet.exec.localTableScan.enabled=true&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Conversion-heavy stages.&lt;/strong&gt; &lt;code&gt;spark.comet.exec.transitionRevert.enabled=true&lt;/code&gt; lets Comet hand a stage back to Spark when it would need too many conversions.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Keep the plan native.&lt;/strong&gt; Prefer built-in functions over UDFs; Scala UDFs are fine; keep typed Dataset ops and pickled Python UDFs out of the hot path.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The rule of thumb: long native stretches, few conversions, Comet's shuffle on both sides of every exchange, and a native write at the end.&lt;/p&gt;
+&lt;h2 id="benchmark-setup"&gt;Benchmark setup&lt;a class="headerlink" href="#benchmark-setup" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Environment.&lt;/strong&gt; One Docker container limited to 8 CPUs and 24 GiB of memory, with Java 17, Spark 4.1.3, Iceberg 1.11.0, the published Comet 1.2.0 jar and async-profiler 4.5. One Spark standalone worker and one executor with 8 cores, 7 GiB of heap and 7 GiB of off-heap memory. Comet needs off-heap memory, so the Spark-only run gets the same pool.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Data.&lt;/strong&gt; TPC-H &lt;code&gt;lineitem&lt;/code&gt; at scale factor 100 from tpchgen-cli 4.0.0, loaded once into an Iceberg table with plain Spark. The target table is recreated empty before every iteration.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Runs.&lt;/strong&gt; Spark defaults otherwise, including ANSI mode, 200 shuffle partitions and AQE. One warm-up and five measured iterations per configuration in one Spark application, each timed from the scan to the Iceberg commit, with medians reported. Times vary by about 10% between runs of the harness on this laptop, mostly for Spark. All iterations of all four configurations produced the same row count, revenue sum and lines sum.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;CPU.&lt;/strong&gt; Read from the container's cgroup counter around each query.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Flame graphs.&lt;/strong&gt; Recorded in separate Spark applications under async-profiler, so the timed iterations are never profiled. The profiler records only part of the CPU time as samples, so the per-step figures use each step's share of the samples times the measured CPU time. The profiled applications also include a warm-up iteration, so JIT compilation takes a larger share of the samples than it does in the timed iterations.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Machine.&lt;/strong&gt; A MacBook Pro with an Apple M3 Pro chip and 36 GiB of memory. Docker Desktop runs the container in a Linux virtual machine on the same chip, so absolute times depend on it and will differ on other hardware. The M3 Pro also has only 5 or 6 performance cores, depending on the model, so with 8 busy CPUs some of the work probably ran on efficiency cores, and a CPU-second here is not a uniform unit. The comparison holds, because both engines share the same container, data and settings.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Limitations.&lt;/strong&gt; This is one query on one machine, with local files and a shuffle that never crosses the network. On a cluster that reads from object storage, I/O takes a larger share of the time, and the speedup can be smaller. The Comet numbers in the tables are with the native Iceberg write enabled; with Comet's default settings, the job used about 28 CPU-seconds more per iteration.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The repository &lt;a href="https://github.com/Visorgood/spark-comet-iceberg-bench"&gt;Visorgood/spark-comet-iceberg-bench&lt;/a&gt; contains the Dockerfile and the scripts. After &lt;code&gt;docker build&lt;/code&gt;, one &lt;code&gt;docker run&lt;/code&gt; generates the data, runs all four configurations, and serves a report with the timings, plans and flame graphs next to the Spark History Server.&lt;/p&gt;
+&lt;h2 id="conclusion"&gt;Conclusion&lt;a class="headerlink" href="#conclusion" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;p&gt;In this post, we have followed one ETL job through plain Spark and through Spark with Comet, step by step. Spark on Iceberg is columnar at both ends – its reader decodes Parquet into Arrow vectors, and its writer produces column pages – but processes the data one row at a time in between. Comet keeps the same stages, tasks and shuffle files, but the data stays in Arrow batches from the source file to the target file. In this job, that made the difference between 38.7 and 10.5 seconds, and between 295 and 76 CPU-seconds.&lt;/p&gt;
+&lt;p&gt;The flame graphs show where this gain comes from. The biggest saving is in decimal math and in the hash aggregates, which Spark runs per row on objects and byte buffers and Comet runs per batch on plain arrays. The smallest savings are in the work that both engines have to do anyway, such as decompressing the source files and compressing the shuffle blocks. The gain is also fragile: one expression that Comet cannot run natively sent the rest of the job back to Spark and took away most of the gain. So when you evaluate Comet on your own jobs, check first where the native part of the plan ends.&lt;/p&gt;
+&lt;p&gt;Comet is developing quickly, and some details above, such as the default of the native Iceberg write or the list of unsupported expressions, may change in the next releases. The repository makes it easy to repeat the measurement with a new version.&lt;/p&gt;
+&lt;h2 id="references"&gt;References&lt;a class="headerlink" href="#references" title="Permanent link"&gt;¶&lt;/a&gt;&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;a href="https://github.com/apache/datafusion-comet"&gt;Apache DataFusion Comet&lt;/a&gt; and its &lt;a href="https://datafusion.apache.org/comet/user-guide/1.2/iceberg.html"&gt;Iceberg guide for 1.2&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;Matt Butrovich, &lt;a href="https://iceberg.apache.org/blog/accelerating-iceberg-rust-development-with-datafusion-comet/"&gt;Accelerating Apache Spark Queries (and Iceberg Rust Development) with Apache DataFusion Comet&lt;/a&gt;, Apache Iceberg blog&lt;/li&gt;
+&lt;li&gt;Benchmark and reproduction: &lt;a href="https://github.com/Visorgood/spark-comet-iceberg-bench"&gt;Visorgood/spark-comet-iceberg-bench&lt;/a&gt;&lt;/li&gt;
+&lt;/ul&gt;</content><category term="blog"/></entry><entry><title>Optimizing Top-K Per Group Queries in Apache DataFusion</title><link href="https://datafusion.apache.org/blog/2026/12/11/topk-per-partition" rel="alternate"/><published>2026-12-11T00:00:00+00:00</published><updated>2026-12-11T00:00:00+00:00</updated><author><name>&lt;a href="https://github.com/Inf1mum"&gt;Vadim Lazuk&lt;/a&gt;, &lt;a href="https://github.com/alamb"&gt;Andrew Lamb&lt;/a&gt; (InfluxData)</name></author><id>tag:datafusion.apache.org,2026-12-11:/blog/2026/12/11/topk-per-partition</id><summary type="html">&lt;!--
 {% comment %}
 Licensed to the Apache Software Foundation (ASF) under one or more
 contributor license agreements.  See the NOTICE file distributed with
