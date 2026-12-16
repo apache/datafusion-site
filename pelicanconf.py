@@ -78,4 +78,10 @@ MARKDOWN = {
 def strip_style(html):
     return re.sub(r'<style.*?</style>', '', html, flags=re.S | re.I)
 
-JINJA_FILTERS = { 'strip_style': strip_style, }
+def category_list(value):
+    # Turn a categories metadata string like "[a, b]" into a clean list of names.
+    if not value:
+        return [ ]
+    return [ item.strip() for item in str(value).strip('[]').split(',') if item.strip() ]
+
+JINJA_FILTERS = { 'strip_style': strip_style, 'category_list': category_list, }
