@@ -614,7 +614,7 @@ in [ListingTable] `TableProvider` included with DataFusion will cache Parquet
 metadata in the next release of DataFusion (50.0.0). See the [mini epic] for
 details).
 
-[advanced_parquet_index.rs]:  https://github.com/apache/datafusion/blob/main/datafusion-examples/examples/advanced_parquet_index.rs
+[advanced_parquet_index.rs]:  https://github.com/apache/datafusion/blob/main/datafusion-examples/examples/data_io/parquet_advanced_index.rs
 [ListingTable]: https://docs.rs/datafusion/latest/datafusion/datasource/listing/struct.ListingTable.html
 [mini epic]: https://github.com/apache/datafusion/issues/17000
 [Nuno Faria]: https://nuno-faria.github.io/
